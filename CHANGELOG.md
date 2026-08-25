@@ -4,7 +4,8 @@
 
 - Fixed late COSMIC toplevel events after native toplevel closure.
 - Added an output-backed COSMIC workspace image-capture source.
-- Added a Hyprland compatibility patch for DND lifecycle/action negotiation.
+- Added a Hyprland compatibility patch for DND lifecycle/action negotiation
+  and output-management configuration-head lifetime.
 - Allowed COSMIC Panel's identified security contexts to retain the privileged
   globals required by AppList, Minimize, Tiling and Workspaces.
 - Added direct-session panel/notification socket supervision and COSMIC-to-

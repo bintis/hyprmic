@@ -1,3 +1,34 @@
+diff --git a/src/protocols/OutputManagement.cpp b/src/protocols/OutputManagement.cpp
+index 5b25c3d..bfe3e1b 100644
+--- a/src/protocols/OutputManagement.cpp
++++ b/src/protocols/OutputManagement.cpp
+@@ -361,9 +361,7 @@ bool COutputConfiguration::applyTestConfiguration(bool test) {
+         return false;
+     }
+ 
+-    for (auto const& headw : m_heads) {
+-        auto head = headw.lock();
+-
++    for (auto const& head : m_heads) {
+         if (!head)
+             continue;
+ 
+diff --git a/src/protocols/OutputManagement.hpp b/src/protocols/OutputManagement.hpp
+index 6ad826d..aead643 100644
+--- a/src/protocols/OutputManagement.hpp
++++ b/src/protocols/OutputManagement.hpp
+@@ -137,7 +137,10 @@ class COutputConfiguration {
+ 
+   private:
+     SP<CZwlrOutputConfigurationV1>            m_resource;
+-    std::vector<WP<COutputConfigurationHead>> m_heads;
++    // A configuration owns its enabled heads until apply/test completes.
++    // Weak references expire before apply with cosmic-randr, producing a
++    // false-success no-op for every display setting.
++    std::vector<SP<COutputConfigurationHead>> m_heads;
+     WP<COutputManager>                        m_owner;
+     WP<COutputConfiguration>                  m_self;
+ 
 diff --git a/src/protocols/SecurityContext.cpp b/src/protocols/SecurityContext.cpp
 index 152fb4c..0915750 100644
 --- a/src/protocols/SecurityContext.cpp
