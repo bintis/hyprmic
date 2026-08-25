@@ -2,6 +2,7 @@
 #include "globals.hpp"
 #include "protocols/CosmicOverlap.hpp"
 #include "protocols/CosmicToplevel.hpp"
+#include "protocols/CosmicWorkspaceCapture.hpp"
 
 #include <optional>
 #include <stdexcept>
@@ -10,6 +11,7 @@ namespace {
 
 std::unique_ptr<Hyprmic::CCosmicOverlapProtocol> g_overlap;
 std::unique_ptr<Hyprmic::CCosmicToplevelProtocol> g_toplevel;
+std::unique_ptr<Hyprmic::CCosmicWorkspaceCaptureSourceProtocol> g_workspaceCapture;
 std::optional<CHyprSignalListener> g_tickListener;
 std::optional<CHyprSignalListener> g_windowCloseListener;
 
@@ -22,7 +24,7 @@ void tick() {
 
 void windowClosed(PHLWINDOW window) {
     if (g_toplevel)
-        g_toplevel->setMinimized(window, false);
+        g_toplevel->windowClosed(window);
 }
 
 } // namespace
@@ -47,8 +49,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     g_overlap = std::make_unique<Hyprmic::CCosmicOverlapProtocol>();
     g_toplevel = std::make_unique<Hyprmic::CCosmicToplevelProtocol>();
+    g_workspaceCapture = std::make_unique<Hyprmic::CCosmicWorkspaceCaptureSourceProtocol>();
 
-    if (!g_overlap->good() || !g_toplevel->good()) {
+    if (!g_overlap->good() || !g_toplevel->good() || !g_workspaceCapture->good()) {
         HyprlandAPI::addNotification(
             PHANDLE,
             "[hyprmic] One or more COSMIC Wayland globals failed to initialize",
@@ -62,7 +65,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     HyprlandAPI::addNotification(
         PHANDLE,
-        "[hyprmic] COSMIC overlap and toplevel compatibility globals loaded",
+        "[hyprmic] COSMIC overlap, toplevel and workspace-capture globals loaded",
         CHyprColor{0.2, 0.8, 0.45, 1.0},
         5000);
 
@@ -80,6 +83,7 @@ APICALL EXPORT void PLUGIN_EXIT() {
     g_windowCloseListener.reset();
     g_tickListener.reset();
 
+    g_workspaceCapture.reset();
     g_toplevel.reset();
     g_overlap.reset();
     PHANDLE = nullptr;

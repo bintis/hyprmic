@@ -13,7 +13,8 @@ display manager
               │     └── hyprmic.so
               │           ├── zcosmic_overlap_notify_v1
               │           ├── zcosmic_toplevel_info_v1
-              │           └── zcosmic_toplevel_manager_v1
+              │           ├── zcosmic_toplevel_manager_v1
+              │           └── zcosmic_workspace_image_capture_source_manager_v1
               ├── cosmic-settings-daemon
               ├── cosmic-panel + applets
               ├── cosmic-notifications
@@ -50,7 +51,16 @@ ext_workspace_handle_v1 resource
 zwlr_layer_surface_v1 resource
   └── Hyprland CLayerSurface
         └── Hyprmic overlap notification subscription
+
+ext_workspace_handle_v1 resource
+  └── Hyprland CWorkspace / monitor
+        └── native CImageCaptureSource fallback
 ```
+
+The direct-session integration reproduces cosmic-session's private
+panel/notification socketpair and runs a settings adapter. The adapter applies
+COSMIC blur/radius/gap choices through Hyprland's Lua IPC and persists monitor
+layouts applied through native `zwlr_output_manager_v1`.
 
 ## ABI boundary
 

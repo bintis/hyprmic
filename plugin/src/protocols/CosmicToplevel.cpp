@@ -173,14 +173,21 @@ void CCosmicToplevelHandle::refresh(bool force) {
         stateFingerprint |= 1ULL << 0;
     }
 
-    if (Fullscreen::controller() && Fullscreen::controller()->isFullscreen(window)) {
-        appendU32(states, ZCOSMIC_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN);
+    if (Fullscreen::controller() &&
+        Fullscreen::controller()->isFullscreen(window, Fullscreen::FSMODE_MAXIMIZED)) {
+        appendU32(states, ZCOSMIC_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED);
         stateFingerprint |= 1ULL << 1;
+    }
+
+    if (Fullscreen::controller() &&
+        Fullscreen::controller()->isFullscreen(window, Fullscreen::FSMODE_FULLSCREEN)) {
+        appendU32(states, ZCOSMIC_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN);
+        stateFingerprint |= 1ULL << 2;
     }
 
     if (m_owner && m_owner->minimized(window)) {
         appendU32(states, ZCOSMIC_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED);
-        stateFingerprint |= 1ULL << 2;
+        stateFingerprint |= 1ULL << 3;
     }
 
     if (force || stateFingerprint != m_lastStateFingerprint) {
@@ -578,6 +585,24 @@ void CCosmicToplevelProtocol::setMinimized(const PHLWINDOW& window, bool value) 
     else
         m_minimizedWindows.erase(key);
     refreshWindow(window, true);
+}
+
+void CCosmicToplevelProtocol::windowClosed(const PHLWINDOW& window) {
+    if (!window)
+        return;
+
+    m_minimizedWindows.erase(reinterpret_cast<std::uintptr_t>(window.get()));
+
+    // ext_foreign_toplevel_handle_v1.closed is the authoritative close event
+    // for protocol v2/v3 clients. Do not emit any COSMIC state/done events
+    // after it: cosmic-client-toolkit removes its combined toplevel record as
+    // soon as the native close arrives and intentionally panics on a later
+    // extension event. Keep the protocol object inert until the client sends
+    // its destroy request.
+    for (auto* handle : m_handles) {
+        if (handle && handle->window() == window)
+            handle->m_window.reset();
+    }
 }
 
 void CCosmicToplevelProtocol::refreshWindow(const PHLWINDOW& window, bool force) {

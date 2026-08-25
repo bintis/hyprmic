@@ -25,6 +25,11 @@ Hyprmic now implements only the missing COSMIC compositor extensions:
 - `zcosmic_overlap_notify_v1`
 - `zcosmic_toplevel_info_v1` (current v2/v3 client path)
 - `zcosmic_toplevel_manager_v1` (useful v4 subset)
+- `zcosmic_workspace_image_capture_source_manager_v1` (output-backed fallback)
+
+The integration also carries a small Hyprland compatibility patch for correct
+Wayland DND completion and for COSMIC Panel's explicitly identified privileged
+security-context sockets.
 
 See [the research report](docs/RESEARCH.md) and
 [compatibility matrix](docs/COMPATIBILITY.md).
@@ -134,6 +139,7 @@ ext_foreign_toplevel_list_v1          PRESENT  (Hyprland)
 zcosmic_overlap_notify_v1             PRESENT  (Hyprmic)
 zcosmic_toplevel_info_v1              PRESENT  (Hyprmic)
 zcosmic_toplevel_manager_v1           PRESENT  (Hyprmic)
+zcosmic_workspace_image_capture_source_manager_v1 PRESENT (Hyprmic)
 ```
 
 Also inspect:

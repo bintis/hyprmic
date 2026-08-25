@@ -42,6 +42,7 @@ endfunction()
 hyprmic_protocol(cosmic-overlap-notify-unstable-v1 cosmic-overlap-notify-unstable-v1.xml)
 hyprmic_protocol(cosmic-toplevel-info-unstable-v1 cosmic-toplevel-info-unstable-v1.xml)
 hyprmic_protocol(cosmic-toplevel-management-unstable-v1 cosmic-toplevel-management-unstable-v1.xml)
+hyprmic_protocol(cosmic-image-capture-source-unstable-v1 cosmic-image-capture-source-unstable-v1.xml)
 # The toplevel XML retains deprecated references to zcosmic_workspace_handle_v1.
 # Generate its interface metadata so the extension protocol links even though
 # Hyprmic deliberately does not publish the legacy workspace global.
@@ -52,6 +53,7 @@ add_library(hyprmic SHARED
     src/protocols/ProtocolUtils.cpp
     src/protocols/CosmicOverlap.cpp
     src/protocols/CosmicToplevel.cpp
+    src/protocols/CosmicWorkspaceCapture.cpp
     ${HYPRMIC_PROTOCOL_SOURCES}
 )
 

@@ -31,6 +31,7 @@
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/protocols/ExtWorkspace.hpp>
 #include <hyprland/src/protocols/ForeignToplevel.hpp>
+#include <hyprland/src/protocols/ImageCaptureSource.hpp>
 #include <hyprland/src/protocols/LayerShell.hpp>
 #include <hyprland/src/protocols/core/Output.hpp>
 #include <hyprland/src/state/MonitorState.hpp>

@@ -1,0 +1,272 @@
+diff --git a/src/protocols/SecurityContext.cpp b/src/protocols/SecurityContext.cpp
+index 152fb4c..0915750 100644
+--- a/src/protocols/SecurityContext.cpp
++++ b/src/protocols/SecurityContext.cpp
+@@ -15,8 +15,8 @@ static int onCloseFdEvent(int fd, uint32_t mask, void* data) {
+     return 0;
+ }
+ 
+-SP<CSecurityContextSandboxedClient> CSecurityContextSandboxedClient::create(CFileDescriptor clientFD_) {
+-    auto p = SP<CSecurityContextSandboxedClient>(new CSecurityContextSandboxedClient(std::move(clientFD_)));
++SP<CSecurityContextSandboxedClient> CSecurityContextSandboxedClient::create(CFileDescriptor clientFD_, bool privileged) {
++    auto p = SP<CSecurityContextSandboxedClient>(new CSecurityContextSandboxedClient(std::move(clientFD_), privileged));
+     if (!p->m_client)
+         return nullptr;
+     return p;
+@@ -28,7 +28,8 @@ static void onSecurityContextClientDestroy(wl_listener* l, void* d) {
+     client->onDestroy();
+ }
+ 
+-CSecurityContextSandboxedClient::CSecurityContextSandboxedClient(CFileDescriptor clientFD_) : m_clientFD(std::move(clientFD_)) {
++CSecurityContextSandboxedClient::CSecurityContextSandboxedClient(CFileDescriptor clientFD_, bool privileged_) :
++    m_privileged(privileged_), m_clientFD(std::move(clientFD_)) {
+     m_client = wl_client_create(g_pCompositor->m_wlDisplay, m_clientFD.get());
+     if (!m_client)
+         return;
+@@ -155,7 +156,14 @@ void CSecurityContext::onListen(uint32_t mask) {
+         return;
+     }
+ 
+-    auto newClient = CSecurityContextSandboxedClient::create(std::move(clientFD));
++    // COSMIC Panel uses a security-context listener as its compositor-provided
++    // privileged applet socket. Treating it as an ordinary sandbox hides
++    // ext_foreign_toplevel_list_v1 and makes AppList/Minimize/Tiling abort at
++    // startup. This does not grant more access than the same local process has
++    // through the normal Wayland socket; all other sandbox engines remain
++    // filtered normally.
++    const bool cosmicPanelApplet = m_sandboxEngine == "com.system76.CosmicPanel" && m_appID.starts_with("com.system76.Cosmic");
++    auto       newClient         = CSecurityContextSandboxedClient::create(std::move(clientFD), cosmicPanelApplet);
+     if UNLIKELY (!newClient) {
+         LOGM(Log::ERR, "security_context at 0x{:x} couldn't create a client", (uintptr_t)this);
+         return;
+@@ -219,5 +227,6 @@ void CSecurityContextProtocol::destroyContext(CSecurityContext* context) {
+ }
+ 
+ bool CSecurityContextProtocol::isClientSandboxed(const wl_client* client) {
+-    return std::ranges::find_if(m_sandboxedClients, [client](const auto& e) { return e->m_client == client; }) != m_sandboxedClients.end();
++    const auto found = std::ranges::find_if(m_sandboxedClients, [client](const auto& e) { return e->m_client == client; });
++    return found != m_sandboxedClients.end() && !(*found)->m_privileged;
+ }
+diff --git a/src/protocols/SecurityContext.hpp b/src/protocols/SecurityContext.hpp
+index c2acb66..c5e9302 100644
+--- a/src/protocols/SecurityContext.hpp
++++ b/src/protocols/SecurityContext.hpp
+@@ -50,7 +50,7 @@ struct SCSecurityContextSandboxedClientDestroyWrapper {
+ 
+ class CSecurityContextSandboxedClient {
+   public:
+-    static SP<CSecurityContextSandboxedClient> create(Hyprutils::OS::CFileDescriptor clientFD);
++    static SP<CSecurityContextSandboxedClient> create(Hyprutils::OS::CFileDescriptor clientFD, bool privileged = false);
+     ~CSecurityContextSandboxedClient();
+ 
+     void                                           onDestroy();
+@@ -58,9 +58,10 @@ class CSecurityContextSandboxedClient {
+     SCSecurityContextSandboxedClientDestroyWrapper m_destroyListener;
+ 
+   private:
+-    CSecurityContextSandboxedClient(Hyprutils::OS::CFileDescriptor clientFD_);
++    CSecurityContextSandboxedClient(Hyprutils::OS::CFileDescriptor clientFD_, bool privileged_);
+ 
+-    wl_client*                     m_client = nullptr;
++    wl_client*                     m_client     = nullptr;
++    bool                           m_privileged = false;
+     Hyprutils::OS::CFileDescriptor m_clientFD;
+ 
+     friend class CSecurityContextProtocol;
+diff --git a/src/protocols/core/DataDevice.cpp b/src/protocols/core/DataDevice.cpp
+index 458bdee..abcdd1e 100644
+--- a/src/protocols/core/DataDevice.cpp
++++ b/src/protocols/core/DataDevice.cpp
+@@ -75,6 +75,26 @@ CWLDataOfferResource::CWLDataOfferResource(SP<CWlDataOffer> resource_, SP<IDataS
+         else
+             PROTO::data->completeDrag();
+     });
++
++    m_resource->setSetActions([this](CWlDataOffer* r, uint32_t actions, uint32_t preferred) {
++        constexpr uint32_t VALID_ACTIONS = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
++            WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
++
++        if ((actions & ~VALID_ACTIONS) != 0) {
++            m_resource->error(WL_DATA_OFFER_ERROR_INVALID_ACTION_MASK, "invalid action mask");
++            return;
++        }
++
++        if (preferred != WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE &&
++            (((preferred & (preferred - 1)) != 0) || (preferred & actions) == 0)) {
++            m_resource->error(WL_DATA_OFFER_ERROR_INVALID_ACTION, "invalid preferred action");
++            return;
++        }
++
++        m_destinationActions = actions;
++        m_preferredAction    = preferred;
++        sendDndAction();
++    });
+ }
+ 
+ CWLDataOfferResource::~CWLDataOfferResource() {
+@@ -94,17 +114,8 @@ void CWLDataOfferResource::sendData() {
+ 
+     const auto SOURCEACTIONS = m_source->actions();
+ 
+-    if (m_resource->version() >= 3 && SOURCEACTIONS > 0) {
++    if (m_resource->version() >= 3 && SOURCEACTIONS > 0)
+         m_resource->sendSourceActions(SOURCEACTIONS);
+-        if (SOURCEACTIONS & WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
+-            m_resource->sendAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+-        else if (SOURCEACTIONS & WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)
+-            m_resource->sendAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+-        else {
+-            LOGM(Log::ERR, "Client bug? dnd source has no action move or copy. Sending move, f this.");
+-            m_resource->sendAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
+-        }
+-    }
+ 
+     for (auto const& m : m_source->mimes()) {
+         LOGM(Log::DEBUG, " | offer {:x} supports mime {}", (uintptr_t)this, m);
+@@ -112,6 +123,32 @@ void CWLDataOfferResource::sendData() {
+     }
+ }
+ 
++void CWLDataOfferResource::sendDndAction() {
++    if (!m_source || m_resource->version() < 3)
++        return;
++
++    const auto AVAILABLE = m_source->actions() & m_destinationActions;
++    uint32_t   selected  = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
++
++    if (m_preferredAction & AVAILABLE)
++        selected = m_preferredAction;
++    else if (AVAILABLE & WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE)
++        selected = WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE;
++    else if (AVAILABLE & WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)
++        selected = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY;
++    else if (AVAILABLE & WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK)
++        selected = WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
++
++    if (selected == m_selectedAction)
++        return;
++
++    m_selectedAction = selected;
++    m_resource->sendAction(selected);
++    m_source->sendDndAction(static_cast<wl_data_device_manager_dnd_action>(selected));
++    LOGM(Log::DEBUG, "Offer {:x} selected dnd action {} (source {}, destination {}, preferred {})", (uintptr_t)this, selected, m_source->actions(),
++         m_destinationActions, m_preferredAction);
++}
++
+ eDataSourceType CWLDataOfferResource::type() {
+     return DATA_SOURCE_TYPE_WAYLAND;
+ }
+@@ -545,6 +582,11 @@ void CWLDataDeviceProtocol::onKeyboardFocus() {
+ }
+ 
+ void CWLDataDeviceProtocol::onDndPointerFocus() {
++    // A dropped offer remains valid for receive() and finish() even though the
++    // pointer grab has ended and normal pointer focus is being restored.
++    if (m_dnd.dropPerformed)
++        return;
++
+     for (auto const& o : m_offers) {
+         if (o->m_source && !o->m_source->hasDnd())
+             continue;
+@@ -575,6 +617,7 @@ void CWLDataDeviceProtocol::initiateDrag(WP<CWLDataSourceResource> currentSource
+     currentSource->m_used = true;
+ 
+     m_dnd.currentSource = currentSource;
++    m_dnd.dropPerformed = false;
+     m_dnd.originSurface = origin;
+     m_dnd.dndSurface    = dragSurface;
+     if (dragSurface) {
+@@ -710,6 +753,11 @@ void CWLDataDeviceProtocol::updateDrag() {
+     if (const auto WL = offer->getWayland(); WL)
+         WL->sendData();
+     m_dnd.focusedDevice->sendEnter(wl_display_next_serial(g_pCompositor->m_wlDisplay), surface, surface->m_current.size / 2.F, offer);
++    // wl_data_offer.action must follow wl_data_device.enter. Sending it while
++    // the offer is still undetermined causes conforming client toolkits to
++    // discard the selected action and therefore never finish the drop.
++    if (const auto WL = offer->getWayland(); WL)
++        WL->sendDndAction();
+ }
+ 
+ void CWLDataDeviceProtocol::cleanupDndState(bool resetDevice, bool resetSource, bool simulateInput) {
+@@ -725,8 +773,10 @@ void CWLDataDeviceProtocol::cleanupDndState(bool resetDevice, bool resetSource,
+ 
+     if (resetDevice)
+         m_dnd.focusedDevice.reset();
+-    if (resetSource)
++    if (resetSource) {
+         m_dnd.currentSource.reset();
++        m_dnd.dropPerformed = false;
++    }
+ 
+     if (simulateInput) {
+         g_pInputManager->simulateMouseMovement();
+@@ -760,10 +810,17 @@ void CWLDataDeviceProtocol::dropDrag() {
+ #endif
+ 
+     m_dnd.focusedDevice->sendLeave();
++    m_dnd.currentSource->sendDndDropPerformed();
++    m_dnd.dropPerformed = true;
+     if (m_dnd.overriddenCursor)
+         Pointer::Cursor::overrideController->unsetOverride(Pointer::Cursor::CURSOR_OVERRIDE_DND);
+     m_dnd.overriddenCursor = false;
+-    cleanupDndState(false, false, false);
++
++    // The pointer grab ends at wl_data_device.drop, not at the destination's
++    // later wl_data_offer.finish. Keep the source alive for the transfer and
++    // finished event, but release input immediately so a slow or buggy client
++    // cannot leave pointer focus grabbed compositor-wide.
++    cleanupDndState(true, false, true);
+ }
+ 
+ bool CWLDataDeviceProtocol::wasDragSuccessful() {
+@@ -791,7 +848,8 @@ void CWLDataDeviceProtocol::completeDrag() {
+         return;
+ 
+     if (m_dnd.currentSource) {
+-        m_dnd.currentSource->sendDndDropPerformed();
++        if (!m_dnd.dropPerformed)
++            m_dnd.currentSource->sendDndDropPerformed();
+         m_dnd.currentSource->sendDndFinished();
+     }
+ 
+@@ -850,7 +908,7 @@ void CWLDataDeviceProtocol::renderDND(PHLMONITOR pMonitor, const Time::steady_tp
+ }
+ 
+ bool CWLDataDeviceProtocol::dndActive() {
+-    return !!m_dnd.currentSource;
++    return m_dnd.currentSource && !m_dnd.dropPerformed;
+ }
+ 
+ void CWLDataDeviceProtocol::abortDndIfPresent() {
+diff --git a/src/protocols/core/DataDevice.hpp b/src/protocols/core/DataDevice.hpp
+index 715c655..650160a 100644
+--- a/src/protocols/core/DataDevice.hpp
++++ b/src/protocols/core/DataDevice.hpp
+@@ -34,6 +34,7 @@ class CWLDataOfferResource : public IDataOffer {
+ 
+     bool                             good();
+     void                             sendData();
++    void                             sendDndAction();
+ 
+     virtual eDataSourceType          type();
+     virtual SP<CWLDataOfferResource> getWayland();
+@@ -50,6 +51,11 @@ class CWLDataOfferResource : public IDataOffer {
+   private:
+     SP<CWlDataOffer> m_resource;
+ 
++    uint32_t m_destinationActions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
++        WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
++    uint32_t m_preferredAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
++    uint32_t m_selectedAction  = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
++
+     friend class CWLDataDeviceResource;
+ };
+ 
+@@ -175,6 +181,7 @@ class CWLDataDeviceProtocol : public IWaylandProtocol {
+         WP<CWLSurfaceResource>  originSurface;
+         std::optional<Vector2D> touchPos;
+         bool                    overriddenCursor = false;
++        bool                    dropPerformed     = false;
+         CHyprSignalListener     dndSurfaceDestroy;
+         CHyprSignalListener     dndSurfaceCommit;
+ 

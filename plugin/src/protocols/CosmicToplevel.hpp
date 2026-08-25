@@ -134,6 +134,7 @@ class CCosmicToplevelProtocol {
 
     bool minimized(const PHLWINDOW& window) const;
     void setMinimized(const PHLWINDOW& window, bool minimized);
+    void windowClosed(const PHLWINDOW& window);
     void refreshWindow(const PHLWINDOW& window, bool force = true);
 
     static void bindInfo(wl_client* client, void* data, uint32_t version, uint32_t id);

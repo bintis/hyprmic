@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- Fixed late COSMIC toplevel events after native toplevel closure.
+- Added an output-backed COSMIC workspace image-capture source.
+- Added a Hyprland compatibility patch for DND lifecycle/action negotiation.
+- Allowed COSMIC Panel's identified security contexts to retain the privileged
+  globals required by AppList, Minimize, Tiling and Workspaces.
+- Added direct-session panel/notification socket supervision and COSMIC-to-
+  Hyprland display/appearance settings synchronization in the Nix integration.
+
 ## 0.2.0 — research-driven protocol prototype
 
 - Replaced the duplicated workspace/event daemon architecture with Hyprland's
