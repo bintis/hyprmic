@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Start a COSMIC-managed session whose compositor is Hyprland.  This follows
+# the same handshake used by cosmic-ext-extra-sessions: cosmic-session launches
+# the compositor, and cosmic-ext-alternative-startup (started by Hyprland's
+# exec-once) supplies the compositor-ready/session IPC expected by COSMIC.
+
+if [[ "${1:-}" != "--in-login-shell" && -n "${SHELL:-}" && "${HYPRMIC_NO_LOGIN_SHELL:-0}" != "1" ]]; then
+    exec bash -c "exec -l '${SHELL}' -c 'exec \"$0\" --in-login-shell'"
+fi
+
+for required in cosmic-session Hyprland cosmic-ext-alternative-startup; do
+    if ! command -v "$required" >/dev/null 2>&1; then
+        printf 'hyprmic: required command not found: %s\n' "$required" >&2
+        exit 127
+    fi
+done
+
+export XDG_SESSION_TYPE=wayland
+export XDG_SESSION_DESKTOP=hyprmic
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland:COSMIC}"
+export XCURSOR_THEME="${XCURSOR_THEME:-Cosmic}"
+export _JAVA_AWT_WM_NONREPARENTING=1
+export GDK_BACKEND="${GDK_BACKEND:-wayland,x11}"
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+export QT_AUTO_SCREEN_SCALE_FACTOR="${QT_AUTO_SCREEN_SCALE_FACTOR:-1}"
+export QT_ENABLE_HIGHDPI_SCALING="${QT_ENABLE_HIGHDPI_SCALING:-1}"
+
+config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
+config="${HYPRMIC_HYPRLAND_CONFIG:-$config_home/hypr/hyprmic/hyprmic-session.conf}"
+
+if [[ ! -r "$config" ]]; then
+    printf 'hyprmic: session config is missing: %s\n' "$config" >&2
+    exit 1
+fi
+
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user import-environment \
+        XDG_SESSION_TYPE XDG_SESSION_DESKTOP XDG_CURRENT_DESKTOP \
+        GDK_BACKEND MOZ_ENABLE_WAYLAND QT_QPA_PLATFORM \
+        XCURSOR_THEME 2>/dev/null || true
+fi
+
+run=(cosmic-session Hyprland --config "$config")
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]]; then
+    exec dbus-run-session -- "${run[@]}"
+else
+    exec "${run[@]}"
+fi

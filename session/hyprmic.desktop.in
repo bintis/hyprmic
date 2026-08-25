@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Hyprmic
+Comment=COSMIC shell components on the Hyprland compositor
+Exec=@START_HYPRMIC@
+Type=Application
+DesktopNames=Hyprland;COSMIC;

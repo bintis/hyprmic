@@ -1,0 +1,5 @@
+[Unit]
+Description=Experimental COSMIC shell overlay for Hyprland
+Wants=hyprmic-settings-daemon.service hyprmic-notifications.service hyprmic-panel.service hyprmic-osd.service
+After=graphical-session-pre.target
+PartOf=graphical-session.target

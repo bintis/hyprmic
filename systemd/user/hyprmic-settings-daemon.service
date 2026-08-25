@@ -1,0 +1,10 @@
+[Unit]
+Description=COSMIC settings daemon for Hyprmic overlay mode
+PartOf=hyprmic-overlay.target graphical-session.target
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env cosmic-settings-daemon
+Restart=on-failure
+RestartSec=1
