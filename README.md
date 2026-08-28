@@ -6,6 +6,20 @@ Hyprmic is not a new compositor and does not embed COSMIC inside a nested
 session. Hyprland remains the Wayland compositor/window manager; COSMIC supplies
 panel, applets, launcher, OSD, notifications and other shell UI.
 
+## Motivation
+
+cosmic-comp, COSMIC's own compositor, is not yet as smooth as Hyprland —
+animations and general compositor responsiveness still lag behind. COSMIC's
+shell, on the other hand, already gets something few other desktops do: one
+coherent design across panel, launcher, applets, settings and OSD.
+
+Hyprmic exists to fuse those two strengths instead of trading one for the
+other. Hyprland stays the compositor, so window management keeps Hyprland's
+animation smoothness; COSMIC's shell runs on top through its own native
+protocols, unmodified, so it keeps its cohesive UI/UX. See
+[Implementation layers](docs/ARCHITECTURE.md#implementation-layers) for
+exactly which pieces make that fusion work and where each one lives.
+
 > **Prototype warning**
 >
 > Version 0.2 implements real compositor-side Wayland globals, but it has not
@@ -28,11 +42,18 @@ Hyprmic now implements only the missing COSMIC compositor extensions:
 - `zcosmic_workspace_image_capture_source_manager_v1` (output-backed fallback)
 
 The integration also carries a small Hyprland compatibility patch for correct
-Wayland DND completion and for COSMIC Panel's explicitly identified privileged
-security-context sockets.
+Wayland DND completion, partial output-configuration preservation, pointer
+refocus after screenshot selection/display layout changes, ABGR workspace-
+preview capture, truthful XDG maximized state (including client title bars and
+window controls for floating apps), COSMIC/Windows-style floating edge layouts
+with an Aero-Snap-style drop preview, and COSMIC Panel's explicitly identified
+privileged security-context sockets.
+An accompanying hyprbars patch provides an in-process close action for immediate
+compositor-drawn title-bar response.
 
-See [the research report](docs/RESEARCH.md) and
-[compatibility matrix](docs/COMPATIBILITY.md).
+See [the research report](docs/RESEARCH.md),
+[compatibility matrix](docs/COMPATIBILITY.md), and
+[implementation layers](docs/ARCHITECTURE.md#implementation-layers).
 
 ## Requirements
 

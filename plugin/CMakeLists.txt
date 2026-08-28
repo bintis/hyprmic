@@ -50,6 +50,7 @@ hyprmic_protocol(cosmic-workspace-unstable-v1 cosmic-workspace-unstable-v1.xml)
 
 add_library(hyprmic SHARED
     src/main.cpp
+    src/CosmicInputSettings.cpp
     src/protocols/ProtocolUtils.cpp
     src/protocols/CosmicOverlap.cpp
     src/protocols/CosmicToplevel.cpp

@@ -1,3 +1,28 @@
+diff --git a/src/protocols/XDGShell.cpp b/src/protocols/XDGShell.cpp
+--- a/src/protocols/XDGShell.cpp
++++ b/src/protocols/XDGShell.cpp
+@@ -530,10 +530,6 @@ CXDGSurfaceResource::CXDGShellResource(SP<CXdgSurface> resource, SP<CWLSurfaceRe
+         }
+
+         if (m_surface->m_current.texture && !m_mapped) {
+-            // this forces apps to not draw CSD.
+-            if (m_toplevel)
+-                m_toplevel->setMaximized(true);
+-
+             m_mapped = true;
+             m_surface->map();
+             m_events.map.emit();
+diff --git a/src/managers/fullscreen/FullscreenController.cpp b/src/managers/fullscreen/FullscreenController.cpp
+--- a/src/managers/fullscreen/FullscreenController.cpp
++++ b/src/managers/fullscreen/FullscreenController.cpp
+@@ -514,6 +514,7 @@ void CFullscreenController::setWindowFullscreenModeClient(const PHLWINDOW window
+     FS_HANDLER->setTargetFullscreenModeClient(window->windowTarget(), mode);
+
+     window->backend().setFullscreen(mode == FSMODE_FULLSCREEN);
++    window->backend().setMaximized(mode == FSMODE_MAXIMIZED);
+ }
+
+ WP<IFullscreenHandler> CFullscreenController::getFsHandler(const PHLWINDOW window, std::optional<bool> layoutHandled) {
 diff --git a/src/protocols/OutputManagement.cpp b/src/protocols/OutputManagement.cpp
 index 5b25c3d..bfe3e1b 100644
 --- a/src/protocols/OutputManagement.cpp
@@ -5,20 +30,54 @@ index 5b25c3d..bfe3e1b 100644
 @@ -361,9 +361,7 @@ bool COutputConfiguration::applyTestConfiguration(bool test) {
          return false;
      }
- 
+
 -    for (auto const& headw : m_heads) {
 -        auto head = headw.lock();
 -
 +    for (auto const& head : m_heads) {
          if (!head)
              continue;
- 
+
+@@ -377,6 +375,33 @@ bool COutputConfiguration::applyTestConfiguration(bool test) {
+         if (m_owner->m_monitorStates.contains(PMONITOR->m_name))
+             newState = m_owner->m_monitorStates.at(PMONITOR->m_name);
+
++        // enable_head properties are optional.  Preserve every property the
++        // client omitted from the monitor's live state instead of falling
++        // back to the static monitor rule.  cosmic-randr and COSMIC Settings
++        // submit separate partial configurations while editing one output.
++        const auto MODE_PROPERTIES = OUTPUT_HEAD_COMMITTED_MODE | OUTPUT_HEAD_COMMITTED_CUSTOM_MODE;
++        if (!(newState.committedProperties & MODE_PROPERTIES)) {
++            newState.resolution = PMONITOR->m_pixelSize;
++            newState.refresh = std::round(PMONITOR->m_refreshRate * 1000.F);
++            newState.committedProperties |= OUTPUT_HEAD_COMMITTED_MODE;
++        }
++        if (!(newState.committedProperties & OUTPUT_HEAD_COMMITTED_POSITION)) {
++            newState.position = PMONITOR->m_position;
++            newState.committedProperties |= OUTPUT_HEAD_COMMITTED_POSITION;
++        }
++        if (!(newState.committedProperties & OUTPUT_HEAD_COMMITTED_TRANSFORM)) {
++            newState.transform = PMONITOR->m_transform;
++            newState.committedProperties |= OUTPUT_HEAD_COMMITTED_TRANSFORM;
++        }
++        if (!(newState.committedProperties & OUTPUT_HEAD_COMMITTED_SCALE)) {
++            newState.scale = PMONITOR->m_scale;
++            newState.committedProperties |= OUTPUT_HEAD_COMMITTED_SCALE;
++        }
++        if (!(newState.committedProperties & OUTPUT_HEAD_COMMITTED_ADAPTIVE_SYNC)) {
++            newState.adaptiveSync = PMONITOR->m_vrrActive;
++            newState.committedProperties |= OUTPUT_HEAD_COMMITTED_ADAPTIVE_SYNC;
++        }
++
+         newState.enabled = true;
+
+         if (head->m_state.committedProperties & eWlrOutputCommittedProperties::OUTPUT_HEAD_COMMITTED_MODE) {
 diff --git a/src/protocols/OutputManagement.hpp b/src/protocols/OutputManagement.hpp
 index 6ad826d..aead643 100644
 --- a/src/protocols/OutputManagement.hpp
 +++ b/src/protocols/OutputManagement.hpp
 @@ -137,7 +137,10 @@ class COutputConfiguration {
- 
+
    private:
      SP<CZwlrOutputConfigurationV1>            m_resource;
 -    std::vector<WP<COutputConfigurationHead>> m_heads;
@@ -28,7 +87,59 @@ index 6ad826d..aead643 100644
 +    std::vector<SP<COutputConfigurationHead>> m_heads;
      WP<COutputManager>                        m_owner;
      WP<COutputConfiguration>                  m_self;
- 
+
+diff --git a/src/managers/screenshare/ScreenshareSession.cpp b/src/managers/screenshare/ScreenshareSession.cpp
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -104,6 +104,14 @@ void CScreenshareSession::calculateConstraints() {
+     m_formats.clear();
+     m_formats.push_back(NFormatUtils::alphaFormat(PMONITOR->getPreferredReadFormat()));
+     m_formats.push_back(PMONITOR->getPreferredReadFormat()); // some clients don't like alpha formats
++
++    // COSMIC Workspaces 1.6 requests ABGR8888 for image-copy-capture
++    // buffers. Hyprland's renderer and wl_shm implementation support it, but
++    // capture constraints previously exposed only the monitor's ARGB/XRGB
++    // read formats, causing the client's capture thread to panic before its
++    // first preview frame.
++    if (std::ranges::find(m_formats, DRM_FORMAT_ABGR8888) == m_formats.end())
++        m_formats.push_back(DRM_FORMAT_ABGR8888);
+
+     // TODO: hack, we can't bit flip so we'll format flip heh, GL_BGRA_EXT won't work here
+     for (auto& format : m_formats) {
+diff --git a/src/managers/input/InputManager.cpp b/src/managers/input/InputManager.cpp
+--- a/src/managers/input/InputManager.cpp
++++ b/src/managers/input/InputManager.cpp
+@@ -431,6 +431,14 @@ void CInputManager::mouseMoveUnified(uint32_t time, bool refocus, bool mouse, st
+                 if (BOX) {
+                     const auto PWINDOW = Desktop::View::CWindow::fromView(HLSurface->view());
+                     const auto LS      = Desktop::View::CLayerSurface::fromView(HLSurface->view());
++
++                    // Remember that focus was retained for this grab so the
++                    // final release re-runs hit testing. Region selectors such
++                    // as slurp remove their transient layer after release; if
++                    // focus is not re-evaluated, it can remain on that dead
++                    // surface and make the desktop icon layer appear frozen.
++                    m_focusHeldByButtons   = true;
++                    m_refocusHeldByButtons = m_refocusHeldByButtons || refocus;
+                     surfacePos         = BOX->pos();
+
+                     if (PWINDOW && PWINDOW->acceptsInput())
+diff --git a/src/pointer/PointerManager.cpp b/src/pointer/PointerManager.cpp
+--- a/src/pointer/PointerManager.cpp
++++ b/src/pointer/PointerManager.cpp
+@@ -947,6 +947,12 @@ void CPointerManager::onMonitorLayoutChange() {
+     m_pointerPos = closestValid(m_pointerPos);
+     updateCursorBackend();
+     recheckEnteredOutputs();
++
++    // A mode/layout change can move the surface under a stationary cursor.
++    // Re-run hit testing so clients do not keep receiving motion in the old
++    // surface coordinate space until the next physical pointer event.
++    if (g_pInputManager)
++        g_pInputManager->simulateMouseMovement();
+
+     damageIfSoftware();
+ }
 diff --git a/src/protocols/SecurityContext.cpp b/src/protocols/SecurityContext.cpp
 index 152fb4c..0915750 100644
 --- a/src/protocols/SecurityContext.cpp
@@ -36,7 +147,7 @@ index 152fb4c..0915750 100644
 @@ -15,8 +15,8 @@ static int onCloseFdEvent(int fd, uint32_t mask, void* data) {
      return 0;
  }
- 
+
 -SP<CSecurityContextSandboxedClient> CSecurityContextSandboxedClient::create(CFileDescriptor clientFD_) {
 -    auto p = SP<CSecurityContextSandboxedClient>(new CSecurityContextSandboxedClient(std::move(clientFD_)));
 +SP<CSecurityContextSandboxedClient> CSecurityContextSandboxedClient::create(CFileDescriptor clientFD_, bool privileged) {
@@ -47,7 +158,7 @@ index 152fb4c..0915750 100644
 @@ -28,7 +28,8 @@ static void onSecurityContextClientDestroy(wl_listener* l, void* d) {
      client->onDestroy();
  }
- 
+
 -CSecurityContextSandboxedClient::CSecurityContextSandboxedClient(CFileDescriptor clientFD_) : m_clientFD(std::move(clientFD_)) {
 +CSecurityContextSandboxedClient::CSecurityContextSandboxedClient(CFileDescriptor clientFD_, bool privileged_) :
 +    m_privileged(privileged_), m_clientFD(std::move(clientFD_)) {
@@ -57,7 +168,7 @@ index 152fb4c..0915750 100644
 @@ -155,7 +156,14 @@ void CSecurityContext::onListen(uint32_t mask) {
          return;
      }
- 
+
 -    auto newClient = CSecurityContextSandboxedClient::create(std::move(clientFD));
 +    // COSMIC Panel uses a security-context listener as its compositor-provided
 +    // privileged applet socket. Treating it as an ordinary sandbox hides
@@ -72,7 +183,7 @@ index 152fb4c..0915750 100644
          return;
 @@ -219,5 +227,6 @@ void CSecurityContextProtocol::destroyContext(CSecurityContext* context) {
  }
- 
+
  bool CSecurityContextProtocol::isClientSandboxed(const wl_client* client) {
 -    return std::ranges::find_if(m_sandboxedClients, [client](const auto& e) { return e->m_client == client; }) != m_sandboxedClients.end();
 +    const auto found = std::ranges::find_if(m_sandboxedClients, [client](const auto& e) { return e->m_client == client; });
@@ -83,26 +194,26 @@ index c2acb66..c5e9302 100644
 --- a/src/protocols/SecurityContext.hpp
 +++ b/src/protocols/SecurityContext.hpp
 @@ -50,7 +50,7 @@ struct SCSecurityContextSandboxedClientDestroyWrapper {
- 
+
  class CSecurityContextSandboxedClient {
    public:
 -    static SP<CSecurityContextSandboxedClient> create(Hyprutils::OS::CFileDescriptor clientFD);
 +    static SP<CSecurityContextSandboxedClient> create(Hyprutils::OS::CFileDescriptor clientFD, bool privileged = false);
      ~CSecurityContextSandboxedClient();
- 
+
      void                                           onDestroy();
 @@ -58,9 +58,10 @@ class CSecurityContextSandboxedClient {
      SCSecurityContextSandboxedClientDestroyWrapper m_destroyListener;
- 
+
    private:
 -    CSecurityContextSandboxedClient(Hyprutils::OS::CFileDescriptor clientFD_);
 +    CSecurityContextSandboxedClient(Hyprutils::OS::CFileDescriptor clientFD_, bool privileged_);
- 
+
 -    wl_client*                     m_client = nullptr;
 +    wl_client*                     m_client     = nullptr;
 +    bool                           m_privileged = false;
      Hyprutils::OS::CFileDescriptor m_clientFD;
- 
+
      friend class CSecurityContextProtocol;
 diff --git a/src/protocols/core/DataDevice.cpp b/src/protocols/core/DataDevice.cpp
 index 458bdee..abcdd1e 100644
@@ -133,12 +244,12 @@ index 458bdee..abcdd1e 100644
 +        sendDndAction();
 +    });
  }
- 
+
  CWLDataOfferResource::~CWLDataOfferResource() {
 @@ -94,17 +114,8 @@ void CWLDataOfferResource::sendData() {
- 
+
      const auto SOURCEACTIONS = m_source->actions();
- 
+
 -    if (m_resource->version() >= 3 && SOURCEACTIONS > 0) {
 +    if (m_resource->version() >= 3 && SOURCEACTIONS > 0)
          m_resource->sendSourceActions(SOURCEACTIONS);
@@ -151,13 +262,13 @@ index 458bdee..abcdd1e 100644
 -            m_resource->sendAction(WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE);
 -        }
 -    }
- 
+
      for (auto const& m : m_source->mimes()) {
          LOGM(Log::DEBUG, " | offer {:x} supports mime {}", (uintptr_t)this, m);
 @@ -112,6 +123,32 @@ void CWLDataOfferResource::sendData() {
      }
  }
- 
+
 +void CWLDataOfferResource::sendDndAction() {
 +    if (!m_source || m_resource->version() < 3)
 +        return;
@@ -189,7 +300,7 @@ index 458bdee..abcdd1e 100644
  }
 @@ -545,6 +582,11 @@ void CWLDataDeviceProtocol::onKeyboardFocus() {
  }
- 
+
  void CWLDataDeviceProtocol::onDndPointerFocus() {
 +    // A dropped offer remains valid for receive() and finish() even though the
 +    // pointer grab has ended and normal pointer focus is being restored.
@@ -201,7 +312,7 @@ index 458bdee..abcdd1e 100644
              continue;
 @@ -575,6 +617,7 @@ void CWLDataDeviceProtocol::initiateDrag(WP<CWLDataSourceResource> currentSource
      currentSource->m_used = true;
- 
+
      m_dnd.currentSource = currentSource;
 +    m_dnd.dropPerformed = false;
      m_dnd.originSurface = origin;
@@ -217,10 +328,10 @@ index 458bdee..abcdd1e 100644
 +    if (const auto WL = offer->getWayland(); WL)
 +        WL->sendDndAction();
  }
- 
+
  void CWLDataDeviceProtocol::cleanupDndState(bool resetDevice, bool resetSource, bool simulateInput) {
 @@ -725,8 +773,10 @@ void CWLDataDeviceProtocol::cleanupDndState(bool resetDevice, bool resetSource,
- 
+
      if (resetDevice)
          m_dnd.focusedDevice.reset();
 -    if (resetSource)
@@ -228,12 +339,12 @@ index 458bdee..abcdd1e 100644
          m_dnd.currentSource.reset();
 +        m_dnd.dropPerformed = false;
 +    }
- 
+
      if (simulateInput) {
          g_pInputManager->simulateMouseMovement();
 @@ -760,10 +810,17 @@ void CWLDataDeviceProtocol::dropDrag() {
  #endif
- 
+
      m_dnd.focusedDevice->sendLeave();
 +    m_dnd.currentSource->sendDndDropPerformed();
 +    m_dnd.dropPerformed = true;
@@ -248,43 +359,43 @@ index 458bdee..abcdd1e 100644
 +    // cannot leave pointer focus grabbed compositor-wide.
 +    cleanupDndState(true, false, true);
  }
- 
+
  bool CWLDataDeviceProtocol::wasDragSuccessful() {
 @@ -791,7 +848,8 @@ void CWLDataDeviceProtocol::completeDrag() {
          return;
- 
+
      if (m_dnd.currentSource) {
 -        m_dnd.currentSource->sendDndDropPerformed();
 +        if (!m_dnd.dropPerformed)
 +            m_dnd.currentSource->sendDndDropPerformed();
          m_dnd.currentSource->sendDndFinished();
      }
- 
+
 @@ -850,7 +908,7 @@ void CWLDataDeviceProtocol::renderDND(PHLMONITOR pMonitor, const Time::steady_tp
  }
- 
+
  bool CWLDataDeviceProtocol::dndActive() {
 -    return !!m_dnd.currentSource;
 +    return m_dnd.currentSource && !m_dnd.dropPerformed;
  }
- 
+
  void CWLDataDeviceProtocol::abortDndIfPresent() {
 diff --git a/src/protocols/core/DataDevice.hpp b/src/protocols/core/DataDevice.hpp
 index 715c655..650160a 100644
 --- a/src/protocols/core/DataDevice.hpp
 +++ b/src/protocols/core/DataDevice.hpp
 @@ -34,6 +34,7 @@ class CWLDataOfferResource : public IDataOffer {
- 
+
      bool                             good();
      void                             sendData();
 +    void                             sendDndAction();
- 
+
      virtual eDataSourceType          type();
      virtual SP<CWLDataOfferResource> getWayland();
 @@ -50,6 +51,11 @@ class CWLDataOfferResource : public IDataOffer {
    private:
      SP<CWlDataOffer> m_resource;
- 
+
 +    uint32_t m_destinationActions = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY | WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
 +        WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
 +    uint32_t m_preferredAction = WL_DATA_DEVICE_MANAGER_DND_ACTION_NONE;
@@ -292,12 +403,237 @@ index 715c655..650160a 100644
 +
      friend class CWLDataDeviceResource;
  };
- 
-@@ -175,6 +181,7 @@ class CWLDataDeviceProtocol : public IWaylandProtocol {
+
+@@ -175,5 +181,6 @@ class CWLDataDeviceProtocol : public IWaylandProtocol {
          WP<CWLSurfaceResource>  originSurface;
          std::optional<Vector2D> touchPos;
          bool                    overriddenCursor = false;
 +        bool                    dropPerformed     = false;
          CHyprSignalListener     dndSurfaceDestroy;
          CHyprSignalListener     dndSurfaceCommit;
- 
+diff --git a/src/layout/supplementary/DragController.hpp b/src/layout/supplementary/DragController.hpp
+--- a/src/layout/supplementary/DragController.hpp
++++ b/src/layout/supplementary/DragController.hpp
+@@ -3,0 +4 @@
++#include "../../desktop/DesktopTypes.hpp"
+@@ -37 +38 @@
+-        bool        updateDragWindow();
++        bool                 updateDragWindow();
+@@ -39 +40,7 @@
+-        SP<ITarget> target() const;
++        SP<ITarget>          target() const;
++
++        // Translucent Aero-Snap-style preview of where a COSMIC Floating edge/
++        // corner drop would place the dragged window. Empty when not currently
++        // hovering a snap zone. Monitor-scoped so unrelated monitors don't pay
++        // for a lookup during render.
++        std::optional<CBox> cosmicSnapPreview(PHLMONITOR monitor) const;
+@@ -42,0 +50,3 @@
++
++        std::optional<CBox>                m_cosmicSnapPreviewBox;
++        PHLMONITORREF                      m_cosmicSnapPreviewMonitor;
+diff --git a/src/layout/supplementary/DragController.cpp b/src/layout/supplementary/DragController.cpp
+--- a/src/layout/supplementary/DragController.cpp
++++ b/src/layout/supplementary/DragController.cpp
+@@ -18,0 +19 @@
++#include "../../state/MonitorQuery.hpp"
+@@ -56,0 +58,84 @@
++// COSMIC Floating mode keeps conventional edge tiling (Aero Snap). Use the
++// same switch and gap values as Hyprland's ordinary window snapping: top
++// fills the usable output, sides select a half, and corners select a
++// quarter. Shared by the drag-preview (mouseMove) and the actual drop
++// (dragEnd) so both agree on exactly the same zones.
++struct SCosmicSnapTarget {
++    CBox               snappedBox;
++    std::vector<CBox>  companionSlots;
++    bool               sideSnap = false, snapLeft = false;
++    // Every quadrant, so a side snap with exactly two companions can be
++    // rearranged into top/bottom quarters on the opposite side.
++    CBox               topLeftBox, topRightBox, bottomLeftBox, bottomRightBox;
++};
++
++static std::optional<SCosmicSnapTarget> computeCosmicSnapTarget(PHLMONITOR monitor, const Vector2D& mouseCoords) {
++    if (!monitor)
++        return std::nullopt;
++
++    static auto SNAPWINDOWGAP  = CConfigValue<Config::INTEGER>("general:snap:window_gap");
++    static auto SNAPMONITORGAP = CConfigValue<Config::INTEGER>("general:snap:monitor_gap");
++
++    CBox usable{monitor->m_position, monitor->m_size};
++    monitor->m_reservedArea.applyip(usable);
++
++    constexpr double EDGE_THRESHOLD = 32.0;
++    const double      OUTER_GAP     = *SNAPMONITORGAP;
++    const double      INNER_GAP     = *SNAPWINDOWGAP;
++    const bool        snapLeft      = mouseCoords.x <= usable.x + EDGE_THRESHOLD;
++    const bool        snapRight     = mouseCoords.x >= usable.x + usable.w - EDGE_THRESHOLD;
++    const bool        snapTop       = mouseCoords.y <= usable.y + EDGE_THRESHOLD;
++    const bool        snapBottom    = mouseCoords.y >= usable.y + usable.h - EDGE_THRESHOLD;
++
++    if (!snapLeft && !snapRight && !snapTop && !snapBottom)
++        return std::nullopt;
++
++    const double contentX = usable.x + OUTER_GAP;
++    const double contentY = usable.y + OUTER_GAP;
++    const double contentW = std::max(1.0, usable.w - 2.0 * OUTER_GAP);
++    const double contentH = std::max(1.0, usable.h - 2.0 * OUTER_GAP);
++    const double halfW    = std::max(1.0, (contentW - INNER_GAP) / 2.0);
++    const double halfH    = std::max(1.0, (contentH - INNER_GAP) / 2.0);
++
++    const CBox fullBox{contentX, contentY, contentW, contentH};
++    const CBox leftBox{contentX, contentY, halfW, contentH};
++    const CBox rightBox{contentX + halfW + INNER_GAP, contentY, halfW, contentH};
++    const CBox topLeftBox{contentX, contentY, halfW, halfH};
++    const CBox topRightBox{contentX + halfW + INNER_GAP, contentY, halfW, halfH};
++    const CBox bottomLeftBox{contentX, contentY + halfH + INNER_GAP, halfW, halfH};
++    const CBox bottomRightBox{contentX + halfW + INNER_GAP, contentY + halfH + INNER_GAP, halfW, halfH};
++
++    SCosmicSnapTarget result;
++    result.topLeftBox     = topLeftBox;
++    result.topRightBox    = topRightBox;
++    result.bottomLeftBox  = bottomLeftBox;
++    result.bottomRightBox = bottomRightBox;
++
++    if (snapTop && !snapLeft && !snapRight) {
++        result.snappedBox = fullBox;
++    } else if ((snapLeft || snapRight) && (snapTop || snapBottom)) {
++        if (snapLeft && snapTop) {
++            result.snappedBox      = topLeftBox;
++            result.companionSlots = {topRightBox, bottomLeftBox, bottomRightBox};
++        } else if (snapRight && snapTop) {
++            result.snappedBox      = topRightBox;
++            result.companionSlots = {topLeftBox, bottomRightBox, bottomLeftBox};
++        } else if (snapLeft) {
++            result.snappedBox      = bottomLeftBox;
++            result.companionSlots = {bottomRightBox, topLeftBox, topRightBox};
++        } else {
++            result.snappedBox      = bottomRightBox;
++            result.companionSlots = {bottomLeftBox, topRightBox, topLeftBox};
++        }
++    } else if (snapLeft || snapRight) {
++        result.sideSnap        = true;
++        result.snapLeft        = snapLeft;
++        result.snappedBox      = snapLeft ? leftBox : rightBox;
++        result.companionSlots = snapLeft ? std::vector<CBox>{rightBox} : std::vector<CBox>{leftBox};
++    } else {
++        return std::nullopt;
++    }
++
++    return result;
++}
++
+@@ -60,0 +146,7 @@
++std::optional<CBox> CDragStateController::cosmicSnapPreview(PHLMONITOR monitor) const {
++    if (!monitor || m_cosmicSnapPreviewMonitor.lock() != monitor)
++        return std::nullopt;
++
++    return m_cosmicSnapPreviewBox;
++}
++
+@@ -313,0 +406,48 @@
++    // Arrange a small number of companion windows into the remaining slots so
++    // common 2-, 3- and 4-window combinations need only one drop.
++    static auto SNAPENABLED = CConfigValue<Config::INTEGER>("general:snap:enabled");
++    if (*SNAPENABLED && m_dragMode == MBIND_MOVE && draggingTarget->floating()) {
++        const auto MOUSECOORDS = g_pInputManager->getMouseCoordsInternal();
++        const auto MONITOR     = State::CMonitorQuery(*State::monitorState()).vec(MOUSECOORDS).run();
++
++        if (const auto TARGET = computeCosmicSnapTarget(MONITOR, MOUSECOORDS); TARGET) {
++            draggingTarget->setPositionGlobal(TARGET->snappedBox);
++
++            std::vector<PHLWINDOW> companions;
++            const auto              DRAGGED = draggingTarget->window();
++            for (const auto& window : Desktop::windowState()->windows()) {
++                if (window == DRAGGED || !validMapped(window) || window->isHidden() ||
++                    !window->isFloating() || window->workspaceID() != DRAGGED->workspaceID() ||
++                    window->monitorID() != DRAGGED->monitorID())
++                    continue;
++                companions.emplace_back(window);
++            }
++
++            // A side drop with two companions uses the familiar 1/2 + 1/4 +
++            // 1/4 layout. Corner drops fill up to the three other quadrants.
++            // Leave larger sets untouched rather than moving windows the user
++            // cannot see in this arrangement.
++            auto companionSlots = TARGET->companionSlots;
++            if (TARGET->sideSnap && companions.size() == 2) {
++                companionSlots = TARGET->snapLeft ? std::vector<CBox>{TARGET->topRightBox, TARGET->bottomRightBox} :
++                                                     std::vector<CBox>{TARGET->topLeftBox, TARGET->bottomLeftBox};
++            }
++
++            if (!companions.empty() && companions.size() <= companionSlots.size()) {
++                for (size_t i = 0; i < companions.size(); ++i) {
++                    const auto companionTarget = companions[i]->windowTarget();
++                    companionTarget->setPositionGlobal(companionSlots[i]);
++                    companionTarget->damageEntire();
++                    g_layoutManager->setTargetGeom(companionTarget->position(), companionTarget);
++                }
++            }
++        }
++    }
++
++    if (m_cosmicSnapPreviewBox) {
++        if (const auto PREVIEWMONITOR = m_cosmicSnapPreviewMonitor.lock(); PREVIEWMONITOR)
++            g_pHyprRenderer->damageBox(*m_cosmicSnapPreviewBox);
++        m_cosmicSnapPreviewBox.reset();
++        m_cosmicSnapPreviewMonitor.reset();
++    }
++
+@@ -406,0 +547,27 @@
++
++        // COSMIC Floating edge/corner drop preview: mirror the zone dragEnd()
++        // would commit to, so the translucent drop target is visible before
++        // release instead of the window just teleporting on drop.
++        std::optional<CBox> newPreviewBox;
++        PHLMONITORREF        newPreviewMonitor;
++        if (*SNAPENABLED && DRAGGINGTARGET->floating() && !m_draggingTiled) {
++            const auto MONITOR = State::CMonitorQuery(*State::monitorState()).vec(mousePos).run();
++            if (const auto TARGET = computeCosmicSnapTarget(MONITOR, mousePos); TARGET) {
++                newPreviewBox     = TARGET->snappedBox;
++                newPreviewMonitor = MONITOR;
++            }
++        }
++
++        bool previewChanged = newPreviewBox.has_value() != m_cosmicSnapPreviewBox.has_value() ||
++            (newPreviewBox && m_cosmicSnapPreviewBox && !(*newPreviewBox == *m_cosmicSnapPreviewBox)) ||
++            newPreviewMonitor.lock() != m_cosmicSnapPreviewMonitor.lock();
++
++        if (previewChanged) {
++            if (m_cosmicSnapPreviewBox)
++                g_pHyprRenderer->damageBox(*m_cosmicSnapPreviewBox);
++            if (newPreviewBox)
++                g_pHyprRenderer->damageBox(*newPreviewBox);
++
++            m_cosmicSnapPreviewBox     = newPreviewBox;
++            m_cosmicSnapPreviewMonitor = newPreviewMonitor;
++        }
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -48,0 +49 @@
++#include "pass/BorderPassElement.hpp"
+@@ -1184,0 +1186,24 @@
++
++    // COSMIC Floating edge/corner drag preview: a translucent Aero-Snap-style
++    // ghost of where the dragged window would land, drawn over the workspace
++    // so it appears beneath the dragged window itself (rendered afterwards as
++    // part of the normal window pass).
++    if (const auto PREVIEW = g_layoutManager->dragController()->cosmicSnapPreview(pMonitor); PREVIEW) {
++        CBox previewBox = PREVIEW->copy().translate(-pMonitor->m_position).scale(pMonitor->m_scale).round();
++        const int round  = sc<int>(std::round(8.0 * pMonitor->m_scale));
++
++        CRectPassElement::SRectData fill;
++        fill.box           = previewBox;
++        fill.color         = CHyprColor(1.F, 1.F, 1.F, 0.16F);
++        fill.round         = round;
++        fill.roundingPower = 2.0F;
++        m_renderPass.add(makeUnique<CRectPassElement>(fill));
++
++        CBorderPassElement::SBorderData border;
++        border.box           = previewBox;
++        border.grad1         = Config::CGradientValueData(CHyprColor(1.F, 1.F, 1.F, 0.55F));
++        border.round         = round;
++        border.roundingPower = 2.0F;
++        border.borderSize    = std::max(1, sc<int>(std::round(2.0 * pMonitor->m_scale)));
++        m_renderPass.add(makeUnique<CBorderPassElement>(border));
++    }

@@ -1,0 +1,19 @@
+diff --git a/barDeco.cpp b/barDeco.cpp
+--- a/barDeco.cpp
++++ b/barDeco.cpp
+@@ -288,7 +288,13 @@ bool CHyprBar::doButtonPress(Config::INTEGER barPadding, Config::INTEGER barButt
+ 
+         if (VECINRECT(COORDS, currentPos.x, currentPos.y, currentPos.x + b.size + barButtonPadding, currentPos.y + b.size)) {
+-            // hit on close
+-            Config::Supplementary::executor()->spawn(b.cmd);
++            // Avoid a shell + hyprctl round trip for the conventional close
++            // button. Besides feeling laggy, the asynchronous command can act
++            // on a different window if focus changes before it reaches the
++            // compositor. Other actions retain hyprbars' command behavior.
++            if (b.cmd == "hyprmic:close")
++                (void)Config::Actions::closeWindow(m_pWindow.lock());
++            else
++                Config::Supplementary::executor()->spawn(b.cmd);
+             return true;
+         }
+ 

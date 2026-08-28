@@ -164,6 +164,7 @@ void CCosmicToplevelHandle::refresh(bool force) {
     const auto client = wl_resource_get_client(m_resource);
     const auto version = wl_resource_get_version(m_resource);
 
+    bool changed = false;
     uint64_t stateFingerprint = 0;
     wl_array states;
     wl_array_init(&states);
@@ -193,6 +194,7 @@ void CCosmicToplevelHandle::refresh(bool force) {
     if (force || stateFingerprint != m_lastStateFingerprint) {
         zcosmic_toplevel_handle_v1_send_state(m_resource, &states);
         m_lastStateFingerprint = stateFingerprint;
+        changed = true;
     }
     wl_array_release(&states);
 
@@ -210,6 +212,7 @@ void CCosmicToplevelHandle::refresh(bool force) {
         if (currentOutput)
             zcosmic_toplevel_handle_v1_send_output_enter(m_resource, currentOutput);
         m_lastOutput = currentOutput;
+        changed = true;
     }
 
     if (version >= 3) {
@@ -221,6 +224,7 @@ void CCosmicToplevelHandle::refresh(bool force) {
             if (currentWorkspace)
                 zcosmic_toplevel_handle_v1_send_ext_workspace_enter(m_resource, currentWorkspace);
             m_lastWorkspace = currentWorkspace;
+            changed = true;
         }
     }
 
@@ -236,11 +240,15 @@ void CCosmicToplevelHandle::refresh(bool force) {
                     std::max<int32_t>(0, toInt(geometry->height)));
                 m_lastGeometry = *geometry;
                 m_haveGeometry = true;
+                changed = true;
             }
         }
     }
 
-    if (m_manager)
+    // done terminates a batch of actual changes. Sending it from every polling
+    // tick wakes all COSMIC clients (including the full-screen Files desktop
+    // surfaces) even when no toplevel state changed.
+    if (changed && m_manager)
         m_manager->sendDone();
 }
 
