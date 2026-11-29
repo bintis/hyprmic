@@ -121,7 +121,7 @@ void CCosmicInputSettingsAdapter::windowActivated(PHLWINDOW window, Desktop::eFo
         default: break;
     }
 
-    if (!Desktop::View::validMapped(window) || !window->m_workspace || !window->m_workspace->isVisible())
+    if (!Desktop::View::validMapped(window) || !window->m_workspace || !window->m_workspace->visible())
         return;
 
     const auto box = window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);

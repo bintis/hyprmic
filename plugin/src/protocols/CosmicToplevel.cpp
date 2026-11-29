@@ -1,5 +1,7 @@
 #include "CosmicToplevel.hpp"
 
+#include <hyprland/src/config/shared/actions/ConfigActions.hpp>
+
 #include <cmath>
 #include <cstring>
 
@@ -191,6 +193,11 @@ void CCosmicToplevelHandle::refresh(bool force) {
         stateFingerprint |= 1ULL << 3;
     }
 
+    if (version >= 2 && window->isFloating() && (window->m_state & Desktop::View::WINDOW_STATE_PINNED)) {
+        appendU32(states, ZCOSMIC_TOPLEVEL_HANDLE_V1_STATE_STICKY);
+        stateFingerprint |= 1ULL << 4;
+    }
+
     if (force || stateFingerprint != m_lastStateFingerprint) {
         zcosmic_toplevel_handle_v1_send_state(m_resource, &states);
         m_lastStateFingerprint = stateFingerprint;
@@ -347,6 +354,8 @@ CCosmicToplevelManagerResource::CCosmicToplevelManagerResource(
     appendU32(capabilities, 3); // maximize
     appendU32(capabilities, 4); // minimize
     appendU32(capabilities, 5); // fullscreen
+    if (wl_resource_get_version(m_resource) >= 3)
+        appendU32(capabilities, 7); // sticky (floating pin)
     if (wl_resource_get_version(m_resource) >= 4)
         appendU32(capabilities, 8); // move_to_ext_workspace
     zcosmic_toplevel_manager_v1_send_capabilities(m_resource, &capabilities);
@@ -385,9 +394,11 @@ void CCosmicToplevelManagerResource::requestActivate(wl_client*, wl_resource*,
                                                      wl_resource*) {
     if (const auto window = windowFor(toplevel)) {
         if (auto* handle = toHandle(toplevel); handle && handle->owner())
-            handle->owner()->setMinimized(window, false);
-        window->setHidden(false);
-        window->backend().setMinimized(false);
+            handle->owner()->applyMinimized(window, false);
+        else {
+            window->setHidden(false);
+            window->backend().setMinimized(false);
+        }
         window->activate(true);
     }
 }
@@ -406,9 +417,11 @@ void CCosmicToplevelManagerResource::requestSetMinimized(wl_client*, wl_resource
                                                          wl_resource* toplevel) {
     if (const auto window = windowFor(toplevel)) {
         if (auto* handle = toHandle(toplevel); handle && handle->owner())
-            handle->owner()->setMinimized(window, true);
-        window->backend().setMinimized(true);
-        window->setHidden(true);
+            handle->owner()->applyMinimized(window, true);
+        else {
+            window->backend().setMinimized(true);
+            window->setHidden(true);
+        }
     }
 }
 
@@ -416,9 +429,11 @@ void CCosmicToplevelManagerResource::requestUnsetMinimized(wl_client*, wl_resour
                                                            wl_resource* toplevel) {
     if (const auto window = windowFor(toplevel)) {
         if (auto* handle = toHandle(toplevel); handle && handle->owner())
-            handle->owner()->setMinimized(window, false);
-        window->setHidden(false);
-        window->backend().setMinimized(false);
+            handle->owner()->applyMinimized(window, false);
+        else {
+            window->setHidden(false);
+            window->backend().setMinimized(false);
+        }
         window->activate(true);
     }
 }
@@ -434,28 +449,48 @@ void CCosmicToplevelManagerResource::requestUnsetFullscreen(wl_client*, wl_resou
     requestFullscreen(windowFor(toplevel), false, nullptr);
 }
 
-void CCosmicToplevelManagerResource::requestSetRectangle(wl_client*, wl_resource*,
-                                                         wl_resource*, wl_resource*,
-                                                         int32_t, int32_t, int32_t, int32_t) {
-    // Hyprland currently does not expose a plugin API for minimize-target rectangles.
+void CCosmicToplevelManagerResource::requestSetRectangle(wl_client*, wl_resource* managerRes,
+                                                         wl_resource* toplevel, wl_resource* surface,
+                                                         int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (width < 0 || height < 0) {
+        if (managerRes)
+            wl_resource_post_error(managerRes, ZCOSMIC_TOPLEVEL_MANAGER_V1_ERROR_INVALID_RECTANGLE,
+                                   "negative rectangle size");
+        return;
+    }
+    const auto window = windowFor(toplevel);
+    auto* handle = toHandle(toplevel);
+    if (window && handle && handle->owner())
+        handle->owner()->setIconRectangle(window, surface, x, y, width, height);
 }
 
 void CCosmicToplevelManagerResource::requestMoveToWorkspace(wl_client*, wl_resource*,
                                                             wl_resource*, wl_resource*,
                                                             wl_resource*) {
-    // Legacy zcosmic_workspace_handle_v1 is intentionally unsupported.  Current
+    // Legacy zcosmic_workspace_handle_v1 is intentionally unsupported. Current
     // COSMIC applets use move_to_ext_workspace (protocol v4).
 }
 
 void CCosmicToplevelManagerResource::requestSetSticky(wl_client*, wl_resource*,
-                                                      wl_resource*) {
-    // Not advertised.  COSMIC sticky semantics do not map cleanly to Hyprland's
-    // floating-only pinning model.
+                                                      wl_resource* toplevel) {
+    const auto window = windowFor(toplevel);
+    if (!Desktop::View::validMapped(window))
+        return;
+    if (!window->isFloating())
+        (void)Config::Actions::floatWindow(Config::Actions::TOGGLE_ACTION_ENABLE, window);
+    (void)Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_ENABLE, window);
+    if (auto* handle = toHandle(toplevel); handle && handle->owner())
+        handle->owner()->refreshWindow(window, true);
 }
 
 void CCosmicToplevelManagerResource::requestUnsetSticky(wl_client*, wl_resource*,
-                                                        wl_resource*) {
-    // Not advertised; see requestSetSticky.
+                                                        wl_resource* toplevel) {
+    const auto window = windowFor(toplevel);
+    if (!Desktop::View::validMapped(window))
+        return;
+    (void)Config::Actions::pinWindow(Config::Actions::TOGGLE_ACTION_DISABLE, window);
+    if (auto* handle = toHandle(toplevel); handle && handle->owner())
+        handle->owner()->refreshWindow(window, true);
 }
 
 void CCosmicToplevelManagerResource::requestMoveToExtWorkspace(
@@ -595,11 +630,81 @@ void CCosmicToplevelProtocol::setMinimized(const PHLWINDOW& window, bool value) 
     refreshWindow(window, true);
 }
 
+void CCosmicToplevelProtocol::setIconRectangle(const PHLWINDOW& window, wl_resource* surface,
+                                               int32_t x, int32_t y, int32_t width, int32_t height) {
+    if (!window)
+        return;
+
+    const auto key = reinterpret_cast<std::uintptr_t>(window.get());
+    if (width == 0 && height == 0) {
+        if (auto it = m_dockRects.find(key); it != m_dockRects.end())
+            it->second.globalBox = {};
+        return;
+    }
+
+    const auto wlSurf = surface ? CWLSurfaceResource::fromResource(surface) : nullptr;
+    const auto hlSurf = wlSurf ? Desktop::View::CWLSurface::fromResource(wlSurf) : nullptr;
+    const auto surfBox = hlSurf ? hlSurf->getSurfaceBoxGlobal() : std::nullopt;
+    if (!surfBox.has_value())
+        return;
+
+    auto& entry = m_dockRects[key];
+    entry.globalBox = CBox{
+        surfBox->x + static_cast<double>(x),
+        surfBox->y + static_cast<double>(y),
+        static_cast<double>(width),
+        static_cast<double>(height),
+    };
+}
+
+void CCosmicToplevelProtocol::applyMinimized(const PHLWINDOW& window, bool value) {
+    if (!window)
+        return;
+
+    const auto key = reinterpret_cast<std::uintptr_t>(window.get());
+    if (value) {
+        if (window->isFloating()) {
+            if (const auto box = window->logicalBox()) {
+                auto& entry = m_dockRects[key];
+                entry.savedFloatingBox = *box;
+                entry.hasSavedFloatingBox = true;
+            }
+        }
+        setMinimized(window, true);
+        window->backend().setMinimized(true);
+        window->setHidden(true);
+        if (g_pHyprRenderer && window->m_monitor.lock())
+            g_pHyprRenderer->damageMonitor(window->m_monitor.lock());
+    } else {
+        setMinimized(window, false);
+        window->setHidden(false);
+        window->backend().setMinimized(false);
+        // Smooth macOS Dock pop-out restore animation when Dock icon rect is known
+        // for a floating window.
+        if (window->isFloating()) {
+            if (auto it = m_dockRects.find(key); it != m_dockRects.end() &&
+                it->second.globalBox.width > 0 && it->second.hasSavedFloatingBox) {
+                if (const auto target = window->windowTarget()) {
+                    const auto saved = it->second.savedFloatingBox;
+                    target->setPositionGlobal(it->second.globalBox);
+                    target->warpPositionSize();
+                    target->setPositionGlobal(saved);
+                    g_layoutManager->setTargetGeom(saved, target);
+                }
+            }
+        }
+        if (g_pHyprRenderer && window->m_monitor.lock())
+            g_pHyprRenderer->damageMonitor(window->m_monitor.lock());
+    }
+}
+
 void CCosmicToplevelProtocol::windowClosed(const PHLWINDOW& window) {
     if (!window)
         return;
 
-    m_minimizedWindows.erase(reinterpret_cast<std::uintptr_t>(window.get()));
+    const auto key = reinterpret_cast<std::uintptr_t>(window.get());
+    m_minimizedWindows.erase(key);
+    m_dockRects.erase(key);
 
     // ext_foreign_toplevel_handle_v1.closed is the authoritative close event
     // for protocol v2/v3 clients. Do not emit any COSMIC state/done events
@@ -624,12 +729,7 @@ void CCosmicToplevelProtocol::refreshWindow(const PHLWINDOW& window, bool force)
     }
 }
 
-void CCosmicToplevelProtocol::tick() {
-    const auto now = std::chrono::steady_clock::now();
-    if (now - m_lastRefresh < std::chrono::milliseconds(100))
-        return;
-    m_lastRefresh = now;
-
+void CCosmicToplevelProtocol::refreshAll() {
     const auto handles = m_handles;
     for (auto* handle : handles) {
         if (!handle)
@@ -637,6 +737,14 @@ void CCosmicToplevelProtocol::tick() {
         if (const auto window = handle->window(); Desktop::View::validMapped(window))
             handle->refresh(false);
     }
+}
+
+void CCosmicToplevelProtocol::tick() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - m_lastRefresh < std::chrono::milliseconds(100))
+        return;
+    m_lastRefresh = now;
+    refreshAll();
 }
 
 void CCosmicToplevelProtocol::shutdown() {

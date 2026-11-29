@@ -10,18 +10,42 @@ PHLWINDOW windowFromForeignToplevel(wl_resource* resource) {
     return PROTO::foreignToplevel->windowFromHandleResource(resource);
 }
 
+std::vector<wl_resource*> foreignToplevelResourcesFor(const PHLWINDOW& window, wl_client* client) {
+    std::vector<wl_resource*> resources;
+    if (!window || !client || !PROTO::foreignToplevel)
+        return resources;
+
+    for (const auto& candidate : PROTO::foreignToplevel->m_handles) {
+        if (!candidate || candidate->m_closed || !candidate->m_resource || !candidate->m_resource->resource())
+            continue;
+        if (candidate->m_resource->client() != client)
+            continue;
+        if (candidate->window() == window)
+            resources.push_back(candidate->m_resource->resource());
+    }
+
+    return resources;
+}
+
+bool isLiveForeignToplevelResource(wl_resource* resource, wl_client* client) {
+    if (!resource || !client || !PROTO::foreignToplevel)
+        return false;
+
+    for (const auto& candidate : PROTO::foreignToplevel->m_handles) {
+        if (!candidate || candidate->m_closed || !candidate->m_resource)
+            continue;
+        if (candidate->m_resource->client() == client && candidate->m_resource->resource() == resource)
+            return true;
+    }
+
+    return false;
+}
+
 PHLWORKSPACE workspaceFromExtWorkspace(wl_resource* resource) {
     if (!resource || !PROTO::extWorkspace)
         return nullptr;
 
-    for (const auto& candidate : PROTO::extWorkspace->m_workspaces) {
-        if (!candidate || !candidate->m_resource)
-            continue;
-        if (candidate->m_resource->resource() == resource)
-            return candidate->m_workspace.lock();
-    }
-
-    return nullptr;
+    return PROTO::extWorkspace->workspaceFromHandle(resource);
 }
 
 wl_resource* extWorkspaceResourceFor(const PHLWORKSPACE& workspace, wl_client* client) {
@@ -33,11 +57,21 @@ wl_resource* extWorkspaceResourceFor(const PHLWORKSPACE& workspace, wl_client* c
             continue;
         if (candidate->m_resource->client() != client)
             continue;
-        if (candidate->m_workspace.lock() == workspace)
-            return candidate->m_resource->resource();
+        if (candidate->workspace() == workspace)
+            return candidate->resource();
     }
 
     return nullptr;
+}
+
+void scheduleExtWorkspaceDone() {
+    if (!PROTO::extWorkspace)
+        return;
+
+    for (const auto& manager : PROTO::extWorkspace->m_managers) {
+        if (manager && manager->good())
+            manager->scheduleDone();
+    }
 }
 
 std::vector<wl_resource*> outputResourcesFor(const PHLMONITOR& monitor, wl_client* client) {
@@ -97,6 +131,17 @@ std::optional<CBox> globalLayerBox(const PHLLS& layer) {
     box.x += monitor->m_position.x;
     box.y += monitor->m_position.y;
     return box;
+}
+
+std::optional<CBox> globalWindowBox(const PHLWINDOW& window) {
+    if (!Desktop::View::validMapped(window) || window->isHidden())
+        return std::nullopt;
+
+    const auto box = window->logicalBox();
+    if (!box || box->width <= 0 || box->height <= 0)
+        return std::nullopt;
+
+    return *box;
 }
 
 std::optional<CBox> monitorRelativeWindowBox(const PHLWINDOW& window) {

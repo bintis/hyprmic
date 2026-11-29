@@ -37,9 +37,14 @@ if command -v wayland-info >/dev/null 2>&1 && [[ -n "${WAYLAND_DISPLAY:-}" ]]; t
         ext_workspace_manager_v1 \
         ext_foreign_toplevel_list_v1 \
         ext_image_copy_capture_manager_v1 \
+        ext_background_effect_manager_v1 \
+        wp_color_manager_v1 \
         zcosmic_overlap_notify_v1 \
         zcosmic_toplevel_info_v1 \
-        zcosmic_toplevel_manager_v1; do
+        zcosmic_toplevel_manager_v1 \
+        zcosmic_workspace_manager_v2 \
+        zcosmic_workspace_image_capture_source_manager_v1 \
+        cosmic_corner_radius_manager_v1; do
         if grep -q "interface: '$interface'" <<<"$globals" || grep -q "$interface" <<<"$globals"; then
             printf '%-46s %s\n' "wayland:$interface" 'PRESENT'
         else

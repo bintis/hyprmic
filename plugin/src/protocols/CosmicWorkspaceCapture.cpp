@@ -56,22 +56,29 @@ void CCosmicWorkspaceCaptureSourceProtocol::requestCreateSource(wl_client* clien
         return;
 
     const auto pWorkspace = ProtocolUtils::workspaceFromExtWorkspace(workspace);
-
-    PHLMONITOR pMonitor = pWorkspace ? pWorkspace->m_monitor.lock() : nullptr;
-    if (!pMonitor) {
-        // A workspace that ext-workspace still reports should always carry a
-        // bound monitor; this only triggers for a transient/orphaned handle.
-        // Fall back to any live monitor instead of failing the request: a
-        // wrong-monitor preview is harmless, but a protocol error here is not
-        // handled by cosmic-workspaces and crashes the process (it unwraps
-        // the local source-creation result before ever sending a request).
-        const auto& monitors = State::monitorState()->monitors();
-        if (!monitors.empty())
-            pMonitor = monitors.front();
+    if (pWorkspace) {
+        // Hyprland 0.57+ supports true offscreen per-workspace capture
+        // (CAPTURE_MODE_EVERYTHING = 1 renders wallpaper + workspace windows
+        // even for inactive workspaces, matching macOS Mission Control).
+        auto PSOURCE = PROTO::imageCaptureSource->m_sources.emplace_back(
+            makeShared<CImageCaptureSource>(makeShared<CExtImageCaptureSourceV1>(client, 1, id), pWorkspace, 1U));
+        if (!PSOURCE->good()) {
+            PROTO::imageCaptureSource->m_sources.pop_back();
+            wl_resource_post_no_memory(manager);
+            return;
+        }
+        PSOURCE->m_self = PSOURCE;
+        LOG(Log::INFO, "[hyprmic] New offscreen workspace capture source for workspace: {}", pWorkspace->addressableName());
+        return;
     }
 
+    PHLMONITOR pMonitor = nullptr;
+    const auto& monitors = State::monitorState()->monitors();
+    if (!monitors.empty())
+        pMonitor = monitors.front();
+
     if (!pMonitor) {
-        LOGM(Log::ERR, "[hyprmic] No monitor available for workspace capture source");
+        LOG(Log::ERR, "[hyprmic] No monitor available for workspace capture source");
         wl_resource_post_no_memory(manager);
         return;
     }
@@ -80,7 +87,7 @@ void CCosmicWorkspaceCaptureSourceProtocol::requestCreateSource(wl_client* clien
         makeShared<CImageCaptureSource>(makeShared<CExtImageCaptureSourceV1>(client, 1, id), pMonitor));
     PSOURCE->m_self = PSOURCE;
 
-    LOGM(Log::INFO, "[hyprmic] New workspace capture source aliased to monitor: {}", pMonitor->m_name);
+    LOG(Log::INFO, "[hyprmic] Fallback workspace capture source aliased to monitor: {}", pMonitor->m_name);
 }
 
 void CCosmicWorkspaceCaptureSourceProtocol::requestDestroy(wl_client*, wl_resource* manager) {

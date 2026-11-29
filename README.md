@@ -27,19 +27,17 @@ exactly which pieces make that fusion work and where each one lives.
 > plugin bug can crash Hyprland. Test from a spare TTY/session and keep a known
 > good config available.
 
-## What changed in 0.2
+## What changed in 0.3
 
-Initial experiments assumed a daemon had to translate all workspace and window
-state. Source review showed that current COSMIC workspaces and current Hyprland
-already meet on `ext-workspace-v1`, and both use the standard ext foreign
--toplevel/image-capture stack.
+Adapted to **Hyprland 0.57.2** and **COSMIC 1.11.0** (`cosmic-protocols` 2026-11),
+with macOS-grade visual polish and zero compromise on ColorSync-style FP16/P3 color management:
 
-Hyprmic now implements only the missing COSMIC compositor extensions:
-
-- `zcosmic_overlap_notify_v1`
-- `zcosmic_toplevel_info_v1` (current v2/v3 client path)
-- `zcosmic_toplevel_manager_v1` (useful v4 subset)
-- `zcosmic_workspace_image_capture_source_manager_v1` (output-backed fallback)
+- `zcosmic_overlap_notify_v1` (change-deduplicated `layer_enter`/`leave` **and** `toplevel_enter`/`leave` for macOS-style Dock smart auto-hide)
+- `zcosmic_toplevel_info_v1` (event-driven 0 ms updates for activation, fullscreen, pin, workspace move, and minimize)
+- `zcosmic_toplevel_manager_v1` (including `sticky` capability and Dock `set_rectangle` minimize/restore target tracking)
+- `zcosmic_workspace_manager_v2` (per-workspace tiling/floating toggle for `cosmic-applet-tiling`, rename, pin/unpin, and workspace reordering)
+- `zcosmic_workspace_image_capture_source_manager_v1` (true offscreen inactive-workspace rendering via Hyprland 0.57.2 `CImageCaptureSource` + `ABGR8888`)
+- `cosmic_corner_radius_manager_v1` (v2 double-buffered `set_radius`/`set_padding` wired into Hyprland `CWLSurface` so floating COSMIC Dock/Panel/Popups get exact inset Apple-squircle Acrylic vibrancy & refraction)
 
 The integration also carries a small Hyprland compatibility patch for correct
 Wayland DND completion, partial output-configuration preservation, pointer
@@ -160,7 +158,9 @@ ext_foreign_toplevel_list_v1          PRESENT  (Hyprland)
 zcosmic_overlap_notify_v1             PRESENT  (Hyprmic)
 zcosmic_toplevel_info_v1              PRESENT  (Hyprmic)
 zcosmic_toplevel_manager_v1           PRESENT  (Hyprmic)
+zcosmic_workspace_manager_v2          PRESENT  (Hyprmic)
 zcosmic_workspace_image_capture_source_manager_v1 PRESENT (Hyprmic)
+cosmic_corner_radius_manager_v1       PRESENT  (Hyprmic)
 ```
 
 Also inspect:

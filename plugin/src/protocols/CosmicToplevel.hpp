@@ -134,19 +134,30 @@ class CCosmicToplevelProtocol {
 
     bool minimized(const PHLWINDOW& window) const;
     void setMinimized(const PHLWINDOW& window, bool minimized);
+    void applyMinimized(const PHLWINDOW& window, bool minimized);
+    void setIconRectangle(const PHLWINDOW& window, wl_resource* surface,
+                          int32_t x, int32_t y, int32_t width, int32_t height);
     void windowClosed(const PHLWINDOW& window);
     void refreshWindow(const PHLWINDOW& window, bool force = true);
+    void refreshAll();
 
     static void bindInfo(wl_client* client, void* data, uint32_t version, uint32_t id);
     static void bindManager(wl_client* client, void* data, uint32_t version, uint32_t id);
 
   private:
+    struct SDockRect {
+        CBox globalBox;
+        CBox savedFloatingBox;
+        bool hasSavedFloatingBox = false;
+    };
+
     wl_global* m_infoGlobal = nullptr;
     wl_global* m_managerGlobal = nullptr;
     std::unordered_set<CCosmicToplevelInfoManager*> m_infoManagers;
     std::unordered_set<CCosmicToplevelManagerResource*> m_managerResources;
     std::unordered_set<CCosmicToplevelHandle*> m_handles;
     std::unordered_set<std::uintptr_t> m_minimizedWindows;
+    std::unordered_map<std::uintptr_t, SDockRect> m_dockRects;
     std::chrono::steady_clock::time_point m_lastRefresh{};
 };
 

@@ -13,6 +13,14 @@ const struct zcosmic_overlap_notify_v1_interface MANAGER_IMPL{
     .notify_on_overlap = CCosmicOverlapProtocol::notifyOnOverlap,
 };
 
+bool sameOverlapBox(const CBox& lhs, const CBox& rhs) {
+    constexpr double epsilon = 0.5;
+    return std::abs(lhs.x - rhs.x) < epsilon &&
+           std::abs(lhs.y - rhs.y) < epsilon &&
+           std::abs(lhs.width - rhs.width) < epsilon &&
+           std::abs(lhs.height - rhs.height) < epsilon;
+}
+
 int32_t toInt(double value) {
     if (value > static_cast<double>(INT32_MAX))
         return INT32_MAX;
@@ -81,12 +89,18 @@ void CCosmicOverlapNotification::refresh() {
     if (!m_resource)
         return;
 
+    auto* client = wl_resource_get_client(m_resource);
     auto targetResource = m_targetResource.lock();
     auto targetView = m_targetView.lock();
     if (!targetResource || !Desktop::View::validMapped(targetView)) {
         for (const auto& [identifier, _] : m_reportedLayers)
             zcosmic_overlap_notification_v1_send_layer_leave(m_resource, identifier.c_str());
         m_reportedLayers.clear();
+        for (const auto& [toplevelRes, _] : m_reportedToplevels) {
+            if (ProtocolUtils::isLiveForeignToplevelResource(toplevelRes, client))
+                zcosmic_overlap_notification_v1_send_toplevel_leave(m_resource, toplevelRes);
+        }
+        m_reportedToplevels.clear();
         return;
     }
 
@@ -124,19 +138,24 @@ void CCosmicOverlapNotification::refresh() {
         };
 
         const auto identifier = ProtocolUtils::layerIdentifier(otherResource);
+        const auto prev = m_reportedLayers.find(identifier);
         current.emplace(identifier, reported);
 
-        // The protocol explicitly permits repeated layer_enter events to update geometry.
-        zcosmic_overlap_notification_v1_send_layer_enter(
-            m_resource,
-            identifier.c_str(),
-            reported.namespaceName.c_str(),
-            reported.exclusive,
-            reported.layer,
-            toInt(relative.x),
-            toInt(relative.y),
-            std::max<int32_t>(0, toInt(relative.width)),
-            std::max<int32_t>(0, toInt(relative.height)));
+        if (prev == m_reportedLayers.end() ||
+            prev->second.exclusive != reported.exclusive ||
+            prev->second.layer != reported.layer ||
+            !sameOverlapBox(prev->second.relativeBox, relative)) {
+            zcosmic_overlap_notification_v1_send_layer_enter(
+                m_resource,
+                identifier.c_str(),
+                reported.namespaceName.c_str(),
+                reported.exclusive,
+                reported.layer,
+                toInt(relative.x),
+                toInt(relative.y),
+                std::max<int32_t>(0, toInt(relative.width)),
+                std::max<int32_t>(0, toInt(relative.height)));
+        }
     }
 
     for (const auto& [identifier, _] : m_reportedLayers) {
@@ -145,6 +164,59 @@ void CCosmicOverlapNotification::refresh() {
     }
 
     m_reportedLayers = std::move(current);
+
+    // Emit toplevel_enter / toplevel_leave for windows visible on the layer's
+    // monitor so COSMIC Dock auto-hide ("Dodge windows" / Intellihide) works
+    // identically to macOS Dock.
+    std::unordered_map<wl_resource*, CBox> currentToplevels;
+    const auto targetMonitor = targetView->m_monitor.lock();
+    if (targetMonitor && Desktop::windowState()) {
+        const auto activeWs = targetMonitor->m_activeSpecialWorkspace ?
+            targetMonitor->m_activeSpecialWorkspace : targetMonitor->m_activeWorkspace;
+
+        for (const auto& window : Desktop::windowState()->windows()) {
+            if (!Desktop::View::validMapped(window) || window->isHidden())
+                continue;
+            const bool isPinnedFloating = window->isFloating() && (window->m_state & Desktop::View::WINDOW_STATE_PINNED);
+            if (!isPinnedFloating && window->m_workspace != activeWs)
+                continue;
+
+            const auto winBox = ProtocolUtils::globalWindowBox(window);
+            if (!winBox)
+                continue;
+
+            const auto overlap = ProtocolUtils::intersect(*targetBox, *winBox);
+            if (!overlap)
+                continue;
+
+            auto relative = *overlap;
+            relative.x -= targetBox->x;
+            relative.y -= targetBox->y;
+
+            for (auto* handleRes : ProtocolUtils::foreignToplevelResourcesFor(window, client)) {
+                currentToplevels.emplace(handleRes, relative);
+                const auto prev = m_reportedToplevels.find(handleRes);
+                if (prev == m_reportedToplevels.end() || !sameOverlapBox(prev->second, relative)) {
+                    zcosmic_overlap_notification_v1_send_toplevel_enter(
+                        m_resource,
+                        handleRes,
+                        toInt(relative.x),
+                        toInt(relative.y),
+                        std::max<int32_t>(0, toInt(relative.width)),
+                        std::max<int32_t>(0, toInt(relative.height)));
+                }
+            }
+        }
+    }
+
+    for (const auto& [handleRes, _] : m_reportedToplevels) {
+        if (!currentToplevels.contains(handleRes) &&
+            ProtocolUtils::isLiveForeignToplevelResource(handleRes, client)) {
+            zcosmic_overlap_notification_v1_send_toplevel_leave(m_resource, handleRes);
+        }
+    }
+
+    m_reportedToplevels = std::move(currentToplevels);
 }
 
 CCosmicOverlapProtocol::CCosmicOverlapProtocol() {
@@ -221,9 +293,13 @@ void CCosmicOverlapProtocol::remove(CCosmicOverlapNotification* notification) {
 
 void CCosmicOverlapProtocol::tick() {
     const auto now = std::chrono::steady_clock::now();
-    if (now - m_lastRefresh < std::chrono::milliseconds(100))
+    if (now - m_lastRefresh < std::chrono::milliseconds(50))
         return;
-    m_lastRefresh = now;
+    refreshNow();
+}
+
+void CCosmicOverlapProtocol::refreshNow() {
+    m_lastRefresh = std::chrono::steady_clock::now();
 
     const auto copy = m_notifications;
     for (auto* notification : copy) {

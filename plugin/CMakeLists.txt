@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.27)
 
-project(hyprmic VERSION 0.2.0 LANGUAGES C CXX)
+project(hyprmic VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 26)
@@ -45,8 +45,10 @@ hyprmic_protocol(cosmic-toplevel-management-unstable-v1 cosmic-toplevel-manageme
 hyprmic_protocol(cosmic-image-capture-source-unstable-v1 cosmic-image-capture-source-unstable-v1.xml)
 # The toplevel XML retains deprecated references to zcosmic_workspace_handle_v1.
 # Generate its interface metadata so the extension protocol links even though
-# Hyprmic deliberately does not publish the legacy workspace global.
+# Hyprmic publishes zcosmic_workspace_manager_v2 instead.
 hyprmic_protocol(cosmic-workspace-unstable-v1 cosmic-workspace-unstable-v1.xml)
+hyprmic_protocol(cosmic-workspace-unstable-v2 cosmic-workspace-unstable-v2.xml)
+hyprmic_protocol(cosmic-corner-radius-unstable-v1 cosmic-corner-radius-unstable-v1.xml)
 
 add_library(hyprmic SHARED
     src/main.cpp
@@ -55,6 +57,8 @@ add_library(hyprmic SHARED
     src/protocols/CosmicOverlap.cpp
     src/protocols/CosmicToplevel.cpp
     src/protocols/CosmicWorkspaceCapture.cpp
+    src/protocols/CosmicWorkspace.cpp
+    src/protocols/CosmicCornerRadius.cpp
     ${HYPRMIC_PROTOCOL_SOURCES}
 )
 

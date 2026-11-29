@@ -40,6 +40,7 @@ class CCosmicOverlapNotification {
     WP<CLayerShellResource> m_targetResource;
     PHLLSREF m_targetView;
     std::unordered_map<std::string, SReportedLayer> m_reportedLayers;
+    std::unordered_map<wl_resource*, CBox> m_reportedToplevels;
 };
 
 class CCosmicOverlapProtocol {
@@ -49,6 +50,7 @@ class CCosmicOverlapProtocol {
 
     bool good() const;
     void tick();
+    void refreshNow();
     void remove(CCosmicOverlapNotification* notification);
     void shutdown();
 

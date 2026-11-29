@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — Hyprland 0.57.2 + COSMIC 1.11.0 + macOS visual parity
+
+- Ported compatibility patches and C++26 plugin to Hyprland 0.57.2 (`HLWorkspace`,
+  `RegularWorkspace`, `MonitorState`, `addPassElement`) and COSMIC 1.11.0.
+- Added `zcosmic_workspace_manager_v2` (`rename`, `set_tiling_state`, `pin`/`unpin`,
+  `move_before`/`move_after`) for COSMIC Tiling Applet and Workspaces 1.11.0.
+- Added `cosmic_corner_radius_manager_v1` (v2 `set_radius` + `set_padding`) and
+  `CWLSurface::m_cosmicCornerRadius` in Hyprland's OpenGL renderer so floating
+  COSMIC Dock, Panel, and popups clip Acrylic blur & refraction to exact inset
+  Apple-squircle pills (fixing centered Dock blur offset).
+- Upgraded `zcosmic_workspace_image_capture_source_manager_v1` to true offscreen
+  workspace rendering (`CImageCaptureSource` `CAPTURE_MODE_EVERYTHING`) with
+  `ABGR8888` support in `SHARE_WORKSPACE`.
+- Added change-deduplicated `toplevel_enter`/`toplevel_leave` in `CosmicOverlap`
+  for smart `OnOverlap` Dock dodging.
+- Added event-driven 0 ms `CosmicToplevel` updates, `sticky` capability, and
+  Dock `set_rectangle` target minimize/restore animation.
+- Upgraded `hyprbars` patch with in-process `hyprmic:close`, `hyprmic:maximize`
+  (including double-click zoom), and `hyprmic:minimize` actions.
+
+## 0.2.1 (previous unreleased notes)
 
 - Added a plugin-side adapter that watches COSMIC Settings' "Focus follows
   cursor" and "Cursor follows focus" cosmic-config files directly, since only

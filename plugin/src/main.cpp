@@ -1,8 +1,10 @@
 #include "compat.hpp"
 #include "globals.hpp"
 #include "CosmicInputSettings.hpp"
+#include "protocols/CosmicCornerRadius.hpp"
 #include "protocols/CosmicOverlap.hpp"
 #include "protocols/CosmicToplevel.hpp"
+#include "protocols/CosmicWorkspace.hpp"
 #include "protocols/CosmicWorkspaceCapture.hpp"
 
 #include <hyprland/src/config/lua/bindings/LuaBindingsInternal.hpp>
@@ -10,38 +12,38 @@
 
 #include <optional>
 #include <stdexcept>
+#include <vector>
 
 namespace {
 
 std::unique_ptr<Hyprmic::CCosmicOverlapProtocol> g_overlap;
 std::unique_ptr<Hyprmic::CCosmicToplevelProtocol> g_toplevel;
 std::unique_ptr<Hyprmic::CCosmicWorkspaceCaptureSourceProtocol> g_workspaceCapture;
+std::unique_ptr<Hyprmic::CCosmicWorkspaceProtocol> g_workspace;
+std::unique_ptr<Hyprmic::CCosmicCornerRadiusProtocol> g_cornerRadius;
 std::unique_ptr<Hyprmic::CCosmicInputSettingsAdapter> g_inputSettings;
-std::optional<CHyprSignalListener> g_tickListener;
-std::optional<CHyprSignalListener> g_windowOpenLateListener;
-std::optional<CHyprSignalListener> g_windowCloseListener;
+std::vector<CHyprSignalListener> g_listeners;
 
 void tick() {
     if (g_overlap)
         g_overlap->tick();
     if (g_toplevel)
         g_toplevel->tick();
+    if (g_workspace)
+        g_workspace->tick();
 }
 
 void windowOpened(PHLWINDOW window) {
+    if (g_workspace)
+        g_workspace->applyWindowWorkspaceMode(window);
+
     if (!Desktop::View::validMapped(window) || window->shouldntFocus() ||
         window->m_ruleApplicator->noFocus().valueOrDefault() ||
         window->m_ruleApplicator->static_.noInitialFocus.value_or(false) ||
-        !window->m_workspace || !window->m_workspace->isVisible() ||
+        !window->m_workspace || !window->m_workspace->visible() ||
         Desktop::focusState()->window() == window)
         return;
 
-    // Hyprland deliberately preserves keyboard focus while any interactive
-    // layer surface is active. That is normally correct, but an on-demand
-    // launcher/desktop layer is also the component that starts applications in
-    // a COSMIC session. Restore normal initial focus once the new window has
-    // completed mapping; exclusive layers (lock screens, permission prompts,
-    // etc.) must continue to retain focus.
     const auto focusedSurface = Desktop::focusState()->surface();
     const auto focusedLayer = focusedSurface ?
         Desktop::viewState()->query()
@@ -60,12 +62,10 @@ void windowOpened(PHLWINDOW window) {
 void windowClosed(PHLWINDOW window) {
     if (g_toplevel)
         g_toplevel->windowClosed(window);
+    if (g_overlap)
+        g_overlap->refreshNow();
 }
 
-// hyprbars actions execute after focusing the clicked window. Expose the one
-// conventional title-bar action Hyprland does not provide as a native Lua
-// dispatcher: minimize while keeping COSMIC's toplevel state in sync so its
-// Minimize/AppList applets can restore the window.
 int minimizeActive(lua_State* L) {
     const auto window = Desktop::focusState()->window();
     if (!window) {
@@ -74,9 +74,11 @@ int minimizeActive(lua_State* L) {
     }
 
     if (g_toplevel)
-        g_toplevel->setMinimized(window, true);
-    window->backend().setMinimized(true);
-    window->setHidden(true);
+        g_toplevel->applyMinimized(window, true);
+    else {
+        window->backend().setMinimized(true);
+        window->setHidden(true);
+    }
 
     lua_pushboolean(L, true);
     return 1;
@@ -102,12 +104,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         throw std::runtime_error("hyprmic: Hyprland ABI mismatch");
     }
 
-    g_overlap = std::make_unique<Hyprmic::CCosmicOverlapProtocol>();
-    g_toplevel = std::make_unique<Hyprmic::CCosmicToplevelProtocol>();
+    g_overlap          = std::make_unique<Hyprmic::CCosmicOverlapProtocol>();
+    g_toplevel         = std::make_unique<Hyprmic::CCosmicToplevelProtocol>();
     g_workspaceCapture = std::make_unique<Hyprmic::CCosmicWorkspaceCaptureSourceProtocol>();
-    g_inputSettings = std::make_unique<Hyprmic::CCosmicInputSettingsAdapter>();
+    g_workspace        = std::make_unique<Hyprmic::CCosmicWorkspaceProtocol>();
+    g_cornerRadius     = std::make_unique<Hyprmic::CCosmicCornerRadiusProtocol>();
+    g_inputSettings    = std::make_unique<Hyprmic::CCosmicInputSettingsAdapter>();
 
-    if (!g_overlap->good() || !g_toplevel->good() || !g_workspaceCapture->good()) {
+    if (!g_overlap->good() || !g_toplevel->good() || !g_workspaceCapture->good() ||
+        !g_workspace->good() || !g_cornerRadius->good()) {
         HyprlandAPI::addNotification(
             PHANDLE,
             "[hyprmic] One or more COSMIC Wayland globals failed to initialize",
@@ -115,36 +120,61 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             8000);
     }
 
-    g_tickListener.emplace(Event::bus()->m_events.tick.listen([] { tick(); }));
-    g_windowOpenLateListener.emplace(
-        Event::bus()->m_events.window.openLate.listen([](PHLWINDOW window) { windowOpened(window); }));
-    g_windowCloseListener.emplace(
-        Event::bus()->m_events.window.close.listen([](PHLWINDOW window) { windowClosed(window); }));
+    auto& ev = Event::bus()->m_events;
+    g_listeners.push_back(ev.tick.listen([] { tick(); }));
+    g_listeners.push_back(ev.window.openLate.listen([](PHLWINDOW window) {
+        windowOpened(window);
+        if (g_toplevel)
+            g_toplevel->refreshWindow(window, false);
+        if (g_overlap)
+            g_overlap->refreshNow();
+    }));
+    g_listeners.push_back(ev.window.close.listen([](PHLWINDOW window) { windowClosed(window); }));
+    g_listeners.push_back(ev.window.active.listen([](PHLWINDOW, Desktop::eFocusReason) {
+        if (g_toplevel)
+            g_toplevel->refreshAll();
+    }));
+    g_listeners.push_back(ev.window.fullscreen.listen([](PHLWINDOW window) {
+        if (g_toplevel)
+            g_toplevel->refreshWindow(window, false);
+        if (g_overlap)
+            g_overlap->refreshNow();
+    }));
+    g_listeners.push_back(ev.window.pin.listen([](PHLWINDOW window) {
+        if (g_toplevel)
+            g_toplevel->refreshWindow(window, false);
+        if (g_overlap)
+            g_overlap->refreshNow();
+    }));
+    g_listeners.push_back(ev.window.moveToWorkspace.listen([](PHLWINDOW window, PHLWORKSPACE) {
+        if (g_toplevel)
+            g_toplevel->refreshWindow(window, false);
+        if (g_overlap)
+            g_overlap->refreshNow();
+    }));
+    g_listeners.push_back(ev.window.minimize.listen([](PHLWINDOW window, bool minimize) {
+        if (g_toplevel)
+            g_toplevel->applyMinimized(window, minimize);
+        if (g_overlap)
+            g_overlap->refreshNow();
+    }));
 
     HyprlandAPI::addLuaFunction(PHANDLE, "hyprmic", "minimize_active", minimizeActive);
 
-    HyprlandAPI::addNotification(
-        PHANDLE,
-        "[hyprmic] COSMIC overlap, toplevel and workspace-capture globals loaded",
-        CHyprColor{0.2, 0.8, 0.45, 1.0},
-        5000);
-
     return {
         "hyprmic",
-        "COSMIC shell protocol compatibility for Hyprland",
+        "COSMIC 1.11 shell protocol & macOS visual compatibility for Hyprland 0.57",
         "Hyprmic contributors",
-        "0.2.0",
+        "0.3.0",
     };
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {
-    // Stop callbacks before destroying protocol resources. Existing clients are
-    // disconnected from the plugin-owned globals during protocol shutdown.
-    g_windowCloseListener.reset();
-    g_windowOpenLateListener.reset();
-    g_tickListener.reset();
+    g_listeners.clear();
 
     g_inputSettings.reset();
+    g_cornerRadius.reset();
+    g_workspace.reset();
     g_workspaceCapture.reset();
     g_toplevel.reset();
     g_overlap.reset();
