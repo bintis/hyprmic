@@ -255,8 +255,18 @@ void CCosmicToplevelHandle::refresh(bool force) {
     // done terminates a batch of actual changes. Sending it from every polling
     // tick wakes all COSMIC clients (including the full-screen Files desktop
     // surfaces) even when no toplevel state changed.
-    if (changed && m_manager)
-        m_manager->sendDone();
+    //
+    // cosmic-client-toolkit ignores zcosmic_toplevel_info_v1.done for the
+    // per-toplevel state. It applies the pending COSMIC state only on the next
+    // ext_foreign_toplevel_handle_v1.done. Hyprland sends that event only for
+    // app_id and title changes. Without this, a new window is not reported
+    // until its title changes (the COSMIC App List shows only windows with a
+    // changing title), and activated/minimized/workspace changes stay pending.
+    if (changed) {
+        if (m_manager)
+            m_manager->sendDone();
+        ProtocolUtils::sendForeignToplevelDone(window, client);
+    }
 }
 
 CCosmicToplevelInfoManager::CCosmicToplevelInfoManager(CCosmicToplevelProtocol* owner,

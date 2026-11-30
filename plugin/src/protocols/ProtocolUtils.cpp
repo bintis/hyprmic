@@ -27,6 +27,23 @@ std::vector<wl_resource*> foreignToplevelResourcesFor(const PHLWINDOW& window, w
     return resources;
 }
 
+// ext_foreign_toplevel_handle_v1.done commits the pending state of a toplevel.
+// cosmic-client-toolkit also commits the COSMIC extension state (state,
+// output, workspace, geometry) only on this event: it reports a new toplevel
+// at the first ext done that comes after the first COSMIC state event.
+void sendForeignToplevelDone(const PHLWINDOW& window, wl_client* client) {
+    if (!window || !client || !PROTO::foreignToplevel)
+        return;
+
+    for (const auto& candidate : PROTO::foreignToplevel->m_handles) {
+        if (!candidate || candidate->m_closed || !candidate->m_resource || !candidate->m_resource->resource())
+            continue;
+        if (candidate->m_resource->client() != client || candidate->window() != window)
+            continue;
+        candidate->m_resource->sendDone();
+    }
+}
+
 bool isLiveForeignToplevelResource(wl_resource* resource, wl_client* client) {
     if (!resource || !client || !PROTO::foreignToplevel)
         return false;
