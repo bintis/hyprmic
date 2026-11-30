@@ -1,5 +1,7 @@
 #include "CosmicCornerRadius.hpp"
 
+#include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
+
 #include <cmath>
 
 namespace Hyprmic {
@@ -67,12 +69,55 @@ CCosmicCornerRadiusToplevel::CCosmicCornerRadiusToplevel(
 CCosmicCornerRadiusToplevel::~CCosmicCornerRadiusToplevel() {
     if (m_resource)
         wl_resource_set_user_data(m_resource, nullptr);
+    SP<Desktop::View::CWLSurface> hlSurface;
     if (const auto surf = m_wlSurface.lock()) {
-        if (const auto hlSurface = Desktop::View::CWLSurface::fromResource(surf)) {
+        if ((hlSurface = Desktop::View::CWLSurface::fromResource(surf))) {
             hlSurface->m_cosmicCornerRadius.reset();
             damageHlSurface(hlSurface);
         }
     }
+    syncWindowRounding(hlSurface, std::nullopt);
+}
+
+// The client draws its own corners (CSD) with this radius. Hyprland clips the
+// window, and draws the border and the shadow, with decoration:rounding. If the
+// two radii are different, a rim of the wrong shape shows at each corner. So
+// the window gets the client radius as a set-prop override. The power is 2,
+// because libcosmic draws circular arcs. The global rounding then has no effect
+// on windows that announce their own radius.
+void CCosmicCornerRadiusToplevel::syncWindowRounding(const SP<Desktop::View::CWLSurface>& hlSurface,
+                                                     std::optional<uint32_t> radius) {
+    PHLWINDOW window;
+    if (hlSurface) {
+        if (const auto view = hlSurface->view())
+            window = Desktop::View::CWindow::fromView(view);
+    }
+    if (!window)
+        window = m_roundedWindow.lock();
+    if (!window || !window->m_ruleApplicator)
+        return;
+
+    const bool sameWindow = m_roundedWindow.lock() == window;
+    if (sameWindow && m_appliedRadius == radius)
+        return;
+    if (!radius && !sameWindow)
+        return;
+
+    if (radius) {
+        window->m_ruleApplicator->rounding().set(static_cast<Config::INTEGER>(*radius), Desktop::Types::PRIORITY_SET_PROP);
+        window->m_ruleApplicator->roundingPower().set(2.F, Desktop::Types::PRIORITY_SET_PROP);
+        m_roundedWindow = window;
+    } else {
+        window->m_ruleApplicator->rounding().unset(Desktop::Types::PRIORITY_SET_PROP);
+        window->m_ruleApplicator->roundingPower().unset(Desktop::Types::PRIORITY_SET_PROP);
+        m_roundedWindow.reset();
+    }
+    m_appliedRadius = radius;
+
+    if (window->mapped())
+        window->presentation().refreshValues();
+    if (g_pHyprRenderer)
+        g_pHyprRenderer->damageWindow(window);
 }
 
 bool CCosmicCornerRadiusToplevel::good() const {
@@ -135,6 +180,7 @@ void CCosmicCornerRadiusToplevel::onCommit() {
     if (m_destroyedByClient) {
         hlSurface->m_cosmicCornerRadius.reset();
         damageHlSurface(hlSurface);
+        syncWindowRounding(hlSurface, std::nullopt);
         if (m_owner)
             m_owner->remove(this);
         delete this;
@@ -148,8 +194,13 @@ void CCosmicCornerRadiusToplevel::onCommit() {
     if (!m_pendingRadius.has_value()) {
         hlSurface->m_cosmicCornerRadius.reset();
         damageHlSurface(hlSurface);
+        syncWindowRounding(hlSurface, std::nullopt);
         return;
     }
+
+    // Also when the radius is the same: the window can be created after the
+    // first commit that carries the radius.
+    syncWindowRounding(hlSurface, *m_pendingRadius);
 
     Desktop::View::CWLSurface::SCosmicCornerRadius cr;
     cr.radius = *m_pendingRadius;

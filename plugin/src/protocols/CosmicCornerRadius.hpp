@@ -35,6 +35,9 @@ class CCosmicCornerRadiusToplevel {
 
   private:
     void onCommit();
+    // Makes the Hyprland rounding of the window equal to the radius that the
+    // client draws (std::nullopt gives the rounding back to the config).
+    void syncWindowRounding(const SP<Desktop::View::CWLSurface>& hlSurface, std::optional<uint32_t> radius);
 
     CCosmicCornerRadiusProtocol* m_owner = nullptr;
     wl_resource* m_resource = nullptr;
@@ -43,6 +46,8 @@ class CCosmicCornerRadiusToplevel {
     std::optional<uint32_t> m_pendingRadius;
     bool m_dirty = false;
     bool m_destroyedByClient = false;
+    PHLWINDOWREF m_roundedWindow;
+    std::optional<uint32_t> m_appliedRadius;
 
     struct {
         CHyprSignalListener commit;
